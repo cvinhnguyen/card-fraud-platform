@@ -88,7 +88,7 @@ After the install:
 | Model | Qwen3-8B, Q4_K_M GGUF | Qwen3-Embedding-0.6B, Q8_0 GGUF |
 | Server | llama.cpp b11755 (CUDA 12.4), `127.0.0.1:8085` | llama.cpp, `127.0.0.1:8086` |
 | Hardware | GTX 1070, 8 GB, all layers on the GPU | CPU |
-| Used by | the agents, through the gateway | the RAG pipeline and the policy-rag MCP server's search |
+| Used by | the agents, through the gateway | the RAG pipeline and the policy-rag MCP (Model Context Protocol) server's search |
 
 The GTX 1070 is a Pascal card (compute capability 6.1), unsupported by vLLM and llm-d's model server images, so
 llama.cpp runs on the Windows host, outside the Docker VM. Both servers require a bearer key (`LLM_API_KEY` in
@@ -136,7 +136,8 @@ pays off only with two or more of them ([llm_benchmark.md](llm_benchmark.md)).
 
 ## agentgateway: one entry point for LLM, MCP and A2A
 
-agentgateway 1.6.0 runs one Gateway, `agentgateway-proxy`, with three kinds of routes:
+agentgateway 1.6.0 runs one Gateway, `agentgateway-proxy`. It has three kinds of routes, for model calls, MCP tool calls
+and A2A (agent-to-agent) calls:
 
 | Route | Path | Backend | Defined in |
 |---|---|---|---|

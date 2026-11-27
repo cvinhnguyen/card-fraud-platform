@@ -11,7 +11,9 @@ spec:
   scaleTargetRef: {name: {{ $name }}}
   minReplicaCount: {{ $as.minReplicas }}
   maxReplicaCount: {{ $as.maxReplicas }}
-  pollingInterval: 15   # scale-down: the HPA's 5 min stabilization (cooldownPeriod applies only to scale-to-zero)
+  # KEDA checks the request rate every 15 s. Scale-down waits out the HPA's 5-minute stabilization window;
+  # cooldownPeriod applies only to scale-to-zero.
+  pollingInterval: 15
   triggers:
     - type: prometheus
       metadata:

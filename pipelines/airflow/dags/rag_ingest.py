@@ -9,11 +9,11 @@ card support agents). Run when the documents change (manually or from CI); every
 | `validate_rag.run_checks` | checks on the written chunks (row count, unique ids, text, embedding size, all documents, online = offline) |
 | `validate_rag.publish_results` | logs the checks, sends them to DataHub as assertions on the feature view, fails the run on any failure |
 
-The steps (`ml/jobs/rag_ingest.py`) run in the ml image the CI pipeline built and released: Airflow Variable
-`rag_image` (pipelines/rag/Jenkinsfile sets it per release to ghcr.io/cvinhnguyen/fraud-ml-train:<commit>; the local
-fraud/ml-train:latest until then), as sibling
-containers on the compose network, created through docker-proxy (Airflow has no Docker socket). Only
-images of that code image are accepted. Lineage to DataHub is declared with inlets / outlets.
+The steps (`ml/jobs/rag_ingest.py`) run in the ml image that the CI pipeline built and released. The Airflow Variable
+`rag_image` names it: pipelines/rag/Jenkinsfile sets it to ghcr.io/cvinhnguyen/fraud-ml-train:<commit> on each
+release, and the local fraud/ml-train:latest is used until then. Each step runs as a sibling container on the compose
+network, created through docker-proxy (Airflow has no Docker socket). rag_image() accepts only
+ghcr.io/cvinhnguyen/fraud-ml-train and fraud/ml-train images. Lineage to DataHub is declared with inlets / outlets.
 """
 import re
 from datetime import datetime

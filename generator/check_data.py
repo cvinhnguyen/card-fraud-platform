@@ -1,7 +1,9 @@
 """Verify that the generated source data really contains the injected problems.
 
-Every check is an assert with a tolerance. The printed metrics feed docs/data-platform/data_characteristics.md.
-ponytail: pandas in memory, ~4.3 GB RAM and ~1 min at the 1 GB volume; the 100 GB run (P9) checks with Spark.
+Each check prints PASS or FAIL against a tolerance band, and the run fails at the end if any check failed.
+The printed metrics feed docs/data-platform/data_characteristics.md.
+It runs in pandas, in memory: ~4.3 GB RAM and ~1 min at the 1 GB volume. The 100 GB dataset is too big for it;
+the Spark jobs of docs/performance/scale_100g.md check that one.
 Usage: python generator/check_data.py [--config generator/config.yaml]
 """
 import argparse
@@ -53,8 +55,10 @@ def check_schema_evolution(cfg: dict, files: list[Path], schemas: list[pa.Schema
     # export_date = transaction date + 1, so files exported up to the cutoff date hold only older transactions
     new_file = [pd.Timestamp(f.parent.name.split("=")[1]) > cutoff for f in files]
     has_cols = [new_cols <= set(s.names) for s in schemas]
-    check("files before cutoff without auth columns (share)", sum(not h for h, n in zip(has_cols, new_file) if not n) / max(1, new_file.count(False)), 1, 1)
-    check("files after cutoff with auth columns (share)", sum(h for h, n in zip(has_cols, new_file) if n) / max(1, new_file.count(True)), 1, 1)
+    check("files before cutoff without auth columns (share)",
+          sum(not h for h, n in zip(has_cols, new_file) if not n) / max(1, new_file.count(False)), 1, 1)
+    check("files after cutoff with auth columns (share)",
+          sum(h for h, n in zip(has_cols, new_file) if n) / max(1, new_file.count(True)), 1, 1)
 
     # Masks, not filtered copies of the frame: at 1 GB each copy costs about 1 GB of RAM.
     after = (dedup.txn_ts >= cutoff).to_numpy()
@@ -276,7 +280,7 @@ def main(config_path: Path) -> None:
     txn = read_merged(export_dir, schemas)
     mapping = pd.read_csv(MAPPING_CSV)
     new_units = set(mapping.new_unit_name)
-    # Values can be old OR new names: "Hue" is a new name only (old: "Thua Thien Hue"), so map both.
+    # Values can be old or new names: "Hue" is a new name only (old: "Thua Thien Hue"), so map both.
     to_unit = {**{u: u for u in new_units}, **dict(zip(mapping.old_province_name, mapping.new_unit_name))}
     cutoff = pd.Timestamp(cfg["reorganization"]["cutoff"])
     print(f"rows: {len(txn):,} transactions, {txn.transaction_id.nunique():,} unique\n")

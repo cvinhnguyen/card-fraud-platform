@@ -4,14 +4,16 @@
 #   agentgateway 1.6.0 (control plane, inference extension on) + infra/k8s/agentgateway.yaml (Gateway, LLM route,
 #     policy, model server pods)
 #   llm-d router 0.9.0 (InferencePool qwen3-8b + endpoint picker), the version agentgateway 1.6 is tested with
-#   kagent 0.10.3 without its bundled demo agents and tools; the generated default ModelConfig is the agents' global
-#     model config, pointing at the gateway (model qwen3-8b, key = AGW_API_KEY via the agentgateway-key secret);
-#     proxy.url sends every agent-to-agent call through the gateway too (A2A gateway, agents/chart)
+#   kagent 0.10.3 without its bundled demo agents and tools.
+#     The default ModelConfig it generates is the agents' global model config: model qwen3-8b on the gateway, with
+#     AGW_API_KEY from the agentgateway-key secret.
+#     proxy.url sends every agent-to-agent call through the gateway too (A2A gateway, agents/chart).
 #   Agent Substrate 0.0.9 (the version kagent 0.10.3 pins): SandboxAgents run per conversation in gVisor actors
 #     restored from warm snapshots on a shared worker pool (kagent-default, 1 worker = 1 active conversation)
 #   KEDA 2.21.0 (agent autoscaling)
 #   agentregistry 0.4.0 (agent + MCP server catalog, UI :12121); its database is `agentregistry` on ml-db
-# Needs: the model servers running on the host (llama.cpp, see docs) and infra/.env (make_env.py).
+# Needs: the model servers running on the host (llama.cpp; the llama-server commands are in
+# docs/llm-platform/llm_platform.md) and infra/.env (make_env.py).
 set -e
 cd "$(dirname "$0")"
 GWAPI=v1.6.0 INFERENCE_EXT=v1.6.2 AGW=v1.6.0 LLMD_ROUTER=v0.9.0 KAGENT=0.10.3 KEDA=2.21.0 AREG=0.4.0 SUBSTRATE=0.0.9

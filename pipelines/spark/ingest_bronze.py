@@ -9,14 +9,15 @@ Bronze keeps every source problem (duplicates, old province names, missing auth 
 Every row gets `_ingested_at` and `_source`.
 
 The nightly export is the one source another department delivers as files, so bronze.raw_transactions lives in the
-lakeFS repository `bronze` (docs/data-platform/novel_lakefs_wap.md): readers (metastore, silver, Trino) see branch main, and DP1
-appends a new export with `--txn-root s3a://bronze/<run branch>`, validates that branch and only then merges it.
+lakeFS repository `bronze` (docs/data-platform/novel_lakefs_wap.md). Readers (metastore, silver, Trino) see branch
+main. DP1 appends a new export with `--txn-root s3a://bronze/<run branch>`, validates that branch and only then
+merges it.
 
 Usage (repo root):
   docker compose -f infra/docker-compose.yaml exec spark-master /opt/spark/bin/spark-submit /opt/jobs/ingest_bronze.py \
       --txn-root s3a://lakehouse/bronze          # first load, before infra/init_lakefs.py puts it in lakeFS
-  ... ingest_bronze.py --until 2024-07-01        # stop at an export date (incremental / schema evolution demo)
-  ... ingest_bronze.py --no-merge-schema         # show the failing append when the auth columns appear
+  ... ingest_bronze.py --txn-root s3a://lakehouse/bronze --until 2024-07-01   # stop at an export date (incremental / schema evolution demo)
+  ... ingest_bronze.py --txn-root s3a://lakehouse/bronze --no-merge-schema    # show the failing append when the auth columns appear
   ... ingest_bronze.py --part landing           # one part only: core_banking | exports | landing (Airflow DP1)
   ... ingest_bronze.py --part exports --txn-root s3a://bronze/dp1_20261015   # append on a lakeFS branch
 
@@ -63,7 +64,7 @@ def ingest_core_banking(spark: SparkSession) -> None:
                        driver="org.postgresql.Driver", preferTimestampNTZ="true").load()
               .withColumn("_ingested_at", F.current_timestamp())
               .withColumn("_source", F.lit(f"postgres:core_banking.{t}")))
-        # ponytail: full overwrite (459k rows, seconds); Delta time travel keeps the old snapshots.
+        # Full overwrite (459k rows, seconds); Delta time travel keeps the old snapshots.
         # Switch to incremental by updated_ts / reported_ts when the tables grow.
         save(df, f"raw_{t}", "overwrite", overwriteSchema="true")
         print(f"bronze.raw_{t}: {spark.table(f'bronze.raw_{t}').count():,} rows")

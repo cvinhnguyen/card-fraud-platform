@@ -2,7 +2,7 @@
 
   transactions JOIN merchants ON merchant_id   (the biggest merchant has ~24% of the rows)
 
-  baseline   sort-merge join, AQE off, broadcast off: one task gets the whole hot key
+  baseline   sort-merge join, AQE (adaptive query execution) off, broadcast off: one task gets the whole hot key
   salting    every row gets a random salt in 0..SALTS-1, merchants copied once per salt: the hot key spreads over SALTS tasks
   aqe        AQE skew-join handling splits the oversized partitions at run time
   broadcast  merchants (5k rows) sent to every executor: no shuffle of transactions at all
@@ -84,7 +84,7 @@ def with_top_share(txn: DataFrame, top: list[str], others: list[str], share: flo
     is_top = F.col("merchant_id").isin(top)
     pick_top = F.element_at(F.array(*map(F.lit, top)), (F.rand(1) * len(top)).cast("int") + 1)
     pick_other = F.element_at(F.array(*map(F.lit, others)), (F.rand(2) * len(others)).cast("int") + 1)
-    # ponytail: rows moved into the top group are spread evenly over the 10; fine for a skew-level sweep
+    # Rows moved into the top group are spread evenly over the 10; fine for a skew-level sweep.
     return txn.withColumn("merchant_id", F.when(F.rand(3) < share, F.when(is_top, F.col("merchant_id")).otherwise(pick_top))
                           .otherwise(F.when(is_top, pick_other).otherwise(F.col("merchant_id"))))
 

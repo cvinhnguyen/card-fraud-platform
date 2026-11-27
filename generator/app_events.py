@@ -2,9 +2,10 @@
 
 Domain rule: Decision 2345/QĐ-NHNN (from 2024-07-01) asks for an identity biometric check on a new
 device, for a transfer >= 10M VND and when the day's total goes above 20M VND.
-Fraud: account takeover (ATO) attempts of two kinds. `new_device`: password reset, login on the
-fraudster's phone, mule payee, one large transfer. `remote_access` (after the cutoff): malware on the
-victim's own phone, so no new-device check; transfers are split just below 10M.
+Fraud: account takeover (ATO) attempts of two kinds. In `new_device`, the fraudster resets the password, logs in on
+their own phone, adds a mule payee (an account that passes the stolen money on) and makes one large transfer.
+In `remote_access` (after the cutoff), malware drives the victim's own phone, so the new-device check never runs;
+the transfers are split just below 10M VND.
 Problem: ~15% of events reach Kafka after the next event of their session (parallel uploads).
 """
 import numpy as np
@@ -29,7 +30,8 @@ class Session:
 
 
 def gen_app_day(rng, cfg: dict, day: pd.Timestamp, n: int, first_session: int, ctx: dict) -> tuple[pd.DataFrame, list]:
-    """All sessions that start on `day`, in event order. Returns the events and the ATO (session_id, kind) truth."""
+    """All sessions that start on `day`, sorted by session_id, then event_ts (arrival() relies on that order).
+    Returns the events and the ATO (session_id, kind) truth."""
     a, bio = cfg["app_events"], cfg["app_events"]["biometric"]
     after = day >= pd.Timestamp(bio["cutoff"])
     is_ato = rng.random(n) < a["ato"]["share"]
@@ -39,6 +41,7 @@ def gen_app_day(rng, cfg: dict, day: pd.Timestamp, n: int, first_session: int, c
     eligible = int(np.searchsorted(ctx["onboard_sorted"], day.to_datetime64()))   # onboarded before the day
     cust = ctx["onboard_order"][rng.integers(0, eligible, n)]
     years = (day - pd.Timestamp(cfg["period"]["start"])).days / 365.25
+    # QR share grows every year, up to 90% however long the period.
     qr_share = min(0.9, a["qr_share"]["start"] * (1 + a["qr_share"]["growth_per_year"]) ** years)
     today: dict[str, list] = {}   # customer -> [successful transfer total, identity checked above the daily total]
     rows, truth = [], []
@@ -59,7 +62,7 @@ def gen_app_day(rng, cfg: dict, day: pd.Timestamp, n: int, first_session: int, c
             reason = "daily_total"
         if reason and not verify(s, reason, pass_rate):
             return False
-        # ponytail: one identity check covers the rest of the day once the total is above the limit.
+        # One identity check covers the rest of the day once the total is above the limit.
         day_state[1] |= reason is not None and day_state[0] + amount > bio["daily_total_vnd"]
         day_state[0] += amount
         s.add("transfer", (2, 10) if reason else (4, 18), amount_vnd=amount, payee_id=payee, transfer_type=kind, auth_method=auth)
@@ -88,7 +91,7 @@ def gen_app_day(rng, cfg: dict, day: pd.Timestamp, n: int, first_session: int, c
         n_tr = rng.choice(list(a["transfers_per_session"]), p=list(a["transfers_per_session"].values()))
         for _ in range(n_tr):
             auth = rng.choice(list(a["transfer_auth_method"]), p=list(a["transfer_auth_method"].values()))
-            if rng.random() < qr_share:   # VietQR at a shop: small amounts
+            if rng.random() < qr_share:   # VietQR at a shop: small amounts, median 60,000 VND
                 payee, kind = ctx["shops"][rng.choice(len(ctx["shops"]), p=ctx["shop_p"])], "qr_merchant"
                 amount = max(10_000, round(rng.lognormal(np.log(60_000), 0.9), -3))
             else:
@@ -99,7 +102,7 @@ def gen_app_day(rng, cfg: dict, day: pd.Timestamp, n: int, first_session: int, c
                     s.add("add_payee", payee_id=payee)
                 else:
                     payee = payees[rng.integers(len(payees))]
-                amount = max(10_000, round(rng.lognormal(np.log(800_000), 1.3), -3))
+                amount = max(10_000, round(rng.lognormal(np.log(800_000), 1.3), -3))   # median 800,000 VND, wider spread
             if not transfer(s, int(amount), payee, kind, auth, bio["pass_rate_legit"]):
                 break
         rows.extend(s.rows)
@@ -126,7 +129,9 @@ def gen_app_day(rng, cfg: dict, day: pd.Timestamp, n: int, first_session: int, c
                 s.add("change_phone", (5, 30))   # OTPs now go to the fraudster
         mule = ctx["mules"][rng.integers(len(ctx["mules"]))]
         s.add("add_payee", (10, 40), payee_id=mule)
-        if remote:   # just below the 10M check, until the 20M daily total triggers one
+        # remote_access: each transfer stays just under 10M VND, until the day's total passes 20M VND and
+        # triggers the daily check (usually on the third transfer).
+        if remote:
             for _ in range(5):
                 if not transfer(s, int(rng.integers(9_000, 10_000)) * 1000, mule, "p2p", "smart_otp_pin", bio["pass_rate_ato"]):
                     break
@@ -145,8 +150,8 @@ def gen_app_day(rng, cfg: dict, day: pd.Timestamp, n: int, first_session: int, c
 
 def arrival(rng, cfg: dict, df: pd.DataFrame) -> np.ndarray:
     """Problem: out-of-order events. The app uploads in parallel requests, so ~15% of events arrive after
-    the next event of their session. A delayed event's neighbours are never delayed, so each one is
-    overtaken exactly once and its delay stays <= max_disorder_s (a 30 s watermark covers it).
+    the next event of their session. A delayed event's neighbours are never delayed, so each one arrives
+    after at least the next event, and its delay stays <= max_disorder_s (a 30 s watermark covers it).
     Expects df sorted by session_id, event_ts; returns received_ts in epoch seconds."""
     a = cfg["app_events"]
     ev, n = df.event_ts.to_numpy(), len(df)
@@ -154,11 +159,11 @@ def arrival(rng, cfg: dict, df: pd.DataFrame) -> np.ndarray:
     gap = np.full(n, np.inf)
     same = df.session_id.to_numpy()[1:] == df.session_id.to_numpy()[:-1]
     gap[:-1] = np.where(same, ev[1:] - ev[:-1], np.inf)
-    cand = np.flatnonzero(gap <= a["max_disorder_s"] - 2)
-    chosen = np.zeros(n + 1, bool)   # +1: chosen[i + 1] is safe at the end
+    cand = np.flatnonzero(gap <= a["max_disorder_s"] - 2)   # the 2 s margin keeps `lo` below max_disorder_s
+    chosen = np.zeros(n + 1, bool)   # one spare slot: at i = 0, chosen[i - 1] reads chosen[-1], which stays False
     target = round(a["out_of_order_share"] * n)
     k = 0
-    for i in rng.permutation(cand):   # ponytail: greedy python loop over candidates, fine up to a few M events/day
+    for i in rng.permutation(cand):   # greedy Python loop; fast enough up to a few million events a day
         if k == target:
             break
         if not chosen[i - 1] and not chosen[i + 1]:

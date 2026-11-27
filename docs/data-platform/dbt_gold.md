@@ -1,11 +1,11 @@
 # dbt-spark for the gold layer
 
-dbt on Spark builds the gold star schema that analysts, the fraud labels job and the feature pipeline read:
-`dim_customer` (SCD2, slowly changing dimension type 2: every past version of a customer kept), `dim_card`,
-`dim_merchant`, `dim_date` and the incremental `fact_transaction`, one row per settled transaction. dbt, a SQL build
-tool, orders the `SELECT` models by their `ref()` / `source()` calls, runs them on Spark, tests them and writes docs
-and lineage for DataHub. It runs in `dp2_silver_to_gold`, the Airflow DAG (pipeline of tasks) for the second half of
-DP2 (data pipeline: bronze to silver and gold).
+dbt, a SQL build tool, builds the gold star schema on Spark: the incremental `fact_transaction`, one row per settled
+transaction, with keys to `dim_customer`, `dim_card`, `dim_merchant` and `dim_date`. `dim_customer` is SCD2 (slowly
+changing dimension type 2), so every past version of a customer is kept. dbt orders the `SELECT` models by their
+`ref()` / `source()` calls, runs them on Spark, tests them and writes docs and lineage for DataHub. It runs in
+`dp2_silver_to_gold`, the Airflow DAG (pipeline of tasks) for the second half of DP2 (data pipeline: bronze to silver
+and gold).
 
 | | |
 |---|---|
@@ -19,9 +19,10 @@ DP2 (data pipeline: bronze to silver and gold).
 
 - The DP2 gold pipeline of [architecture.md](../architecture.md#layer-1-the-data-platform-top-band): it reads silver,
   built by `build_silver.py` in `dp2_bronze_to_silver` (the first half of DP2), and three bronze tables.
-- Everything after silver ("join and reshape") is dbt. Silver's dedup window and MERGE on the newest `created_ts`
-  need DataFrame code, so they stay in PySpark, as do `mergeSchema` (DP1) and the skew benchmark.
-- Gold feeds the fraud labels job, DP3's features ([spark_jobs.md](spark_jobs.md)) and analysts' Trino queries.
+- dbt builds every table of the gold star schema. Silver's dedup window and MERGE on the newest `created_ts` need DataFrame code, so
+  they stay in PySpark, as do `mergeSchema` (DP1) and the merchant join skew benchmark
+  ([spark_optimization.md](../performance/spark_optimization.md#merchant-join-skew)).
+- Gold feeds DP3's features ([spark_jobs.md](spark_jobs.md)) and analysts' Trino queries.
 - DP3 runs on the event `publish_gold` emits, which a failing dbt test blocks ([airflow.md](airflow.md)).
 
 ## How it works
@@ -29,8 +30,10 @@ DP2 (data pipeline: bronze to silver and gold).
 1. The models are SQL files in `pipelines/dbt/models/`; each `ref()` is a dependency, so the dimensions build before
    the fact that joins them ([The dbt project](#the-dbt-project)).
 2. `dim_customer` starts a new version only when a tracked attribute changes (the city after normalization, so the
-   2025 renaming of old province names is not a move), with valid-from and valid-to dates for point-in-time joins.
-3. `fact_transaction` is incremental: each run processes only the export dates it does not have yet.
+   2025 renaming of old province names is not a move), with valid-from and valid-to dates for point-in-time joins
+   ([spark_jobs.md, SCD2](spark_jobs.md#scd2-golddim_customer)).
+3. `fact_transaction` is incremental: each run processes only the export dates it does not have yet
+   ([The dbt project](#the-dbt-project)).
 4. `dbt build` runs each model's tests right after it and skips everything downstream of a failure
    ([Tests that stop bad data](#tests-that-stop-bad-data)).
 5. `dbt docs generate` writes the manifest and catalog DataHub reads for model lineage and column docs
@@ -63,6 +66,12 @@ In Airflow, `dbt_build` and `dbt_docs` run when `dp2_bronze_to_silver` emits the
 | [`pipelines/dbt/tests/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/dbt/tests) | 3 singular tests: one current version per customer, no gaps/overlaps between versions, fact reconciles with silver |
 | [`pipelines/dbt/profiles.yml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/dbt/profiles.yml) | `local`: Spark Thrift Server (by hand, :10000); `session`: dbt's own Spark session (Airflow DP2) |
 | [`pipelines/airflow/dags/dp2_silver_to_gold.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp2_silver_to_gold.py) | the `dbt_build` + `dbt_docs` tasks |
+
+`dim_customer` is a model, not a dbt `snapshot` (decision recorded 2026-10-17). A snapshot records changes only from
+its first run, but the source holds every version since 2024. The model takes a lag over a hash of the tracked
+attributes, with the city compared after normalization
+([`pipelines/dbt/models/gold/dim_customer.sql`
+L4-L22](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/dbt/models/gold/dim_customer.sql#L4-L22)).
 
 The fact MERGEs only new export dates on `transaction_id`
 ([`pipelines/dbt/models/gold/fact_transaction.sql`
@@ -116,8 +125,9 @@ def compare_with_dbt(spark: SparkSession) -> None:
 
 ## What it costs to write and run
 
-Similar code size, less plumbing, slower runs. Both used the same Spark resources (2 cores, 1 GB executor), data
-(after the Airflow backfill) and disk (Docker on the USB HDD) for a full build of all five tables:
+dbt needs about as much code as PySpark and less plumbing, but it runs slower. Both used the same Spark resources (2
+cores, 1 GB executor), data (after the Airflow backfill) and disk (Docker on the USB HDD) for a full build of all
+five tables:
 
 | | PySpark by hand | dbt-spark |
 |---|---|---|
@@ -133,16 +143,16 @@ Similar code size, less plumbing, slower runs. Both used the same Spark resource
 The plumbing dbt saves: a `save()` helper, table registration, an explicit build order and an assertion per test
 become a materialization config, `ref()` and one word per test.
 
-dbt is slower: it runs one model and one test query at a time (threads 1 in the session target,
+dbt is slower for three reasons. It runs one model and one test query at a time (threads 1 in the session target,
 [`profiles.yml`
-L17-L22](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/dbt/profiles.yml#L17-L22)),
-rebuilds the four dimension tables every run (materialized `table`) and starts a session; the PySpark job computes
-everything in one session and counts its 22 checks in a few shared scans. A long-lived Thrift Server with
-`threads: 2` (target `local`) removes the session cost; incremental dimensions would shorten the daily run.
+L17-L22](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/dbt/profiles.yml#L17-L22)).
+It rebuilds the four dimension tables every run (materialized `table`). And it starts a session, while the PySpark
+job computes everything in one session and counts its 22 checks in a few shared scans.
 
 ### Adding one more dimension
 
-Adding a `dim_terminal` (one row per POS/ATM terminal from the fact's `terminal_id`, with merchant and unit):
+Adding a `dim_terminal` (one row per POS (point-of-sale) or ATM terminal from the fact's `terminal_id`, with merchant
+and unit):
 
 | Step | PySpark | dbt |
 |---|---|---|
@@ -164,32 +174,34 @@ dbt's report lists each failing test with the query that failed.
 
 ## Lineage graph
 
-`dbt docs generate` (task `dbt_docs`) draws the graph from `ref()` / `source()` alone; `fact_transaction`, sources
-in green:
+`dbt docs generate` (task `dbt_docs`) draws the graph from `ref()` / `source()` alone. The graph below shows
+`fact_transaction`; sources are green:
 
 ![dbt docs: lineage of fact_transaction built from silver.stg_transactions, dim_card and dim_customer (SCD2); sources in green](../images/dbt_docs_lineage.png)
 
-The same manifest feeds DataHub (`datahub_metadata` DAG, recipe
+The same manifest feeds DataHub through the `datahub_metadata` DAG (recipe
 [`pipelines/airflow/dags/datahub_recipes/dbt.yml`
-L3-L10](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/datahub_recipes/dbt.yml#L3-L10)),
-which merges each model with its hive table: SQL, column docs and test results sit next to the Great Expectations
-assertions, the 22 dbt tests shown as 27 assertions
+L3-L10](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/datahub_recipes/dbt.yml#L3-L10)).
+DataHub merges each model with its hive table, so SQL, column docs and test results sit next to the Great
+Expectations assertions. It shows the 22 dbt tests as 27 assertions, because a test on two tables (the 4
+`relationships` tests and the silver reconciliation) counts once per table
 ([datahub.md](datahub.md#what-datahub-holds)).
 
 ## Gotchas
 
-- A dbt `snapshot` cannot build `dim_customer`: it records changes only from its first run, but the source holds
-  every version since 2024. So `dim_customer` is a model (lag over a hash of the tracked attributes,
-  city compared after normalization,
-  [`pipelines/dbt/models/gold/dim_customer.sql`
-  L4-L22](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/dbt/models/gold/dim_customer.sql#L4-L22));
-  decision recorded 2026-10-17.
-- `ClassCastException LocalDate -> java.sql.Date` on `min/max(date)` with Delta on the Thrift Server: Delta's
-  metadata-only query clashes with the Thrift Server's java8 time API. Fix:
-  `spark.databricks.delta.optimizeMetadataQuery.enabled=false`
+- `dim_date` and the incremental filter fail on the Thrift Server with
+  `ClassCastException: java.time.LocalDate cannot be cast to java.sql.Date`. Delta answers `min/max` of a date column
+  from file statistics as `java.sql.Date`, while the Thrift Server uses the Java 8 time API. Fix:
+  `spark.databricks.delta.optimizeMetadataQuery.enabled=false` on the Thrift Server
   ([`infra/docker-compose.yaml`
   L286-L289](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/docker-compose.yaml#L286-L289)).
-- Docker's DNS failed with the Thrift Server up next to DataHub: its 1 GB driver and 1 GB executor, always held,
-  pushed the 8 GB Docker VM into swap (`Unable to execute HTTP request:
-  seaweedfs`). In Airflow, dbt therefore uses the `session` target, a Spark session for the task's length in the
-  `spark` pool; the Thrift Server stays for interactive use.
+- Docker's DNS failed with the Thrift Server up next to DataHub (`Unable to execute HTTP request: seaweedfs`). The
+  Thrift Server always holds its 1 GB driver and 1 GB executor, which pushed the 8 GB Docker VM into swap. Fix:
+  in Airflow, dbt uses the `session` target, a Spark session for the task's length in the `spark` pool; the Thrift
+  Server stays for interactive use ([airflow.md, Gotchas](airflow.md#gotchas)).
+
+## Limits
+
+- The four dimension tables are rebuilt every run; incremental dimensions would shorten the daily run.
+- The session target runs one query at a time and starts a session per run. A long-lived Thrift Server with
+  `threads: 2` (target `local`) removes the session cost.

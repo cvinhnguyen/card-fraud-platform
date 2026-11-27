@@ -1,8 +1,8 @@
 """Evaluation on the time-split periods, with the production model scored on the same test period.
 
   thresholds  chosen on validation: t_high = score above which 0.1% of legitimate payments fall (decline),
-              t_low = the 1% point (step-up authentication). They are recommendations stored with the model version;
-              the API reads its thresholds from configuration, so risk can tune them without a release.
+              t_low = the 1% point (step-up authentication). They are tags of the model version, and the predictor
+              returns them with every score. The API's configured thresholds apply only to a model that sends none.
   metrics     on test: PR-AUC (fraud is rare: ROC-AUC flatters weak models), ROC-AUC, recall at 1% FPR,
               precision / recall of a decline, share of payments declined and stepped up
   promotion   passed = no production model yet, or PR-AUC gain >= min_pr_auc_gain and recall@1%FPR not worse

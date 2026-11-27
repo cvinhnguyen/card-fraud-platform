@@ -1,4 +1,4 @@
-"""HTTP layer: routes, probes, metrics, lifespan, settings, tracing setup."""
+"""HTTP layer: routes, probes, metrics, lifespan, settings."""
 from fastapi.testclient import TestClient
 from prometheus_client import CollectorRegistry
 

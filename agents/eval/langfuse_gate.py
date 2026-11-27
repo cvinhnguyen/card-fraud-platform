@@ -1,8 +1,8 @@
-"""Eval gate of the agents' CD (novel idea): the eval dataset (dataset.jsonl) is a Langfuse dataset, and every deploy
-runs it as a Langfuse experiment against the agent just deployed, through the gateway like the coordinator. Each answer
-gets an accuracy score (run_eval.correct: every expected fact stated), the run an average; below --min-accuracy the
-script exits 1 and the pipeline rolls the release back. The experiments of successive prompt versions sit side by
-side in Langfuse (Datasets > card-support/risk-agent).
+"""Eval gate of the agents' deploy pipeline. The eval dataset (dataset.jsonl) is a Langfuse dataset, and every deploy
+runs it as a Langfuse experiment against the agent just deployed, through the gateway like the coordinator. An answer
+scores 1 when it states every expected fact (run_eval.correct), else 0, and a run scores the average. Below
+--min-accuracy the script exits 1 and the pipeline rolls the release back. The experiments of successive prompt
+versions sit side by side in Langfuse (Datasets > card-support/risk-agent).
 
   LANGFUSE_HOST=... LANGFUSE_PUBLIC_KEY=... LANGFUSE_SECRET_KEY=... GATEWAY=http://<gateway> A2A_KEY=...
   python agents/eval/langfuse_gate.py --run-name "risk-agent prompt v2 (Jenkins #12)" --min-accuracy 0.6 --repeats 2

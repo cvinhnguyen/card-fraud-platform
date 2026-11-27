@@ -1,11 +1,11 @@
 # Automatic lineage with OpenLineage
 
-A Spark listener reads the query plan of every Layer 1 Spark job, dbt included, and posts lineage events to
-DataHub, so no Spark job declares its lineage and it cannot go stale the way hand-written lineage does. OpenLineage
-is an open standard for lineage events (a job run read these datasets and wrote those, with column-level detail),
-plus integrations that emit them without code changes; DataHub turns them into datasets, jobs and lineage edges.
-Three tasks of the Airflow DAGs (pipeline definitions) declare their tables where OpenLineage misses a hop
-([below](#how-it-is-wired)).
+OpenLineage is an open standard for lineage events (a job run read these datasets and wrote those, with column-level
+detail), plus integrations that emit them without code changes. Its Spark listener reads the query plan of every
+Layer 1 Spark job, dbt included, and posts the events to DataHub, which turns them into datasets, jobs and lineage
+edges. The Spark jobs hold no lineage code, so their lineage cannot go stale the way hand-written lineage does. Three
+tasks of the Airflow DAGs (pipeline definitions) declare their tables where OpenLineage misses a hop
+([How it is wired](#how-it-is-wired)).
 
 | | |
 |---|---|
@@ -20,16 +20,20 @@ Three tasks of the Airflow DAGs (pipeline definitions) declare their tables wher
 - Between Layer 1's Spark jobs ([architecture.md](../architecture.md#layer-1-the-data-platform-top-band)) and
   DataHub ([datahub.md](datahub.md)), which shows its events as the lineage graph.
 - Covers the batch pipelines ([spark_jobs.md](spark_jobs.md), [dbt_gold.md](dbt_gold.md)) and any job run by hand.
-- The Airflow DAGs ([airflow.md](airflow.md)) add one setting, the job name.
+- The Airflow DAGs ([airflow.md](airflow.md)) add one setting, the job name, and three of their tasks declare
+  `inlets` and `outlets`.
 
 ## How it works
 
 1. The listener jar is in the Spark image, and five lines of `spark-defaults.conf` turn it on for every Spark driver,
    with no job changes ([How it is wired](#how-it-is-wired)).
 2. After each Spark action it posts one event to GMS: the job, the datasets it consumed and produced, and for each
-   output column the input columns it came from.
-3. Each Airflow task sets the job name to its DAG id, so every table in DataHub shows which pipeline's job produced it.
-4. Where the plan misses a hop, the DAG task declares it with `inlets` and `outlets`.
+   output column the input columns it came from
+   ([Lineage of the whole pipeline](#lineage-of-the-whole-pipeline-with-no-lineage-code-in-the-jobs)).
+3. Each Airflow task sets the job name to its DAG id, so every table in DataHub shows which pipeline's job produced it
+   ([How it is wired](#how-it-is-wired)).
+4. Where the plan misses a hop, the DAG task declares it with `inlets` and `outlets`
+   ([How it is wired](#how-it-is-wired)).
 5. The listener resolves each Delta path to its hive table name, the one the validation assertions use, so lineage
    and checks share one entity; GMS keeps the column-level detail too ([Column-level lineage](#column-level-lineage)).
 
@@ -47,11 +51,10 @@ docker compose -f infra/docker-compose.yaml exec spark-master /opt/spark/bin/spa
 
 ## How it is wired
 
-The `openlineage-spark_2.13:1.53.0` jar is in the Spark image ([`Dockerfile`
+The `openlineage-spark_2.13:1.53.0` jar is in the Spark image ([`infra/spark/Dockerfile`
 L8-L14](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/spark/Dockerfile#L8-L14)),
 and the five lines are in the shared
-[`spark-defaults.conf`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/conf/spark/spark-defaults.conf)
-([spark-defaults.conf L37-L41](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/conf/spark/spark-defaults.conf#L37-L41)):
+[`spark-defaults.conf` L37-L41](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/conf/spark/spark-defaults.conf#L37-L41):
 
 ```properties
 spark.extraListeners                           io.openlineage.spark.agent.OpenLineageSparkListener
@@ -67,7 +70,7 @@ L92-L101](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e60
 
 ```python
 SPARK_CONF = {
-    # ponytail: 1.5 GB executors (2 GB in spark-defaults) so a pipeline run fits next to DataHub in the 8 GB Docker VM
+    # 1.5 GB executors (2 GB in spark-defaults) so a pipeline run fits next to DataHub in the 8 GB Docker VM
     "spark.executor.memory": "1536m",
     # OpenLineage names its jobs after this: every table in DataHub shows which DAG's job produced it
     "spark.openlineage.appName": "{{ dag.dag_id }}",
@@ -83,19 +86,17 @@ Apart from these settings, no Spark job declares lineage. Three DAG tasks declar
 
 | Task | Hop OpenLineage misses | Declared |
 |---|---|---|
-| DP1's `ingest_exports` and `merge_to_main` (DP1: the data pipeline that ingests to bronze) | the publish of the lakeFS branch, a merge through the API | `ingest_exports`: export -> repository; `merge_to_main`: repository -> table |
+| DP1's `ingest_exports` and `merge_to_main` (DP1: the data pipeline that ingests to bronze) | the publish of the lakeFS branch, a merge through the API | `ingest_exports`: export -> repository ([`dp1_source_to_bronze.py` L54](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp1_source_to_bronze.py#L54)); `merge_to_main`: repository -> table ([`dp1_source_to_bronze.py` L59](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp1_source_to_bronze.py#L59)) |
 | DP2's `build_silver` (DP2: bronze to silver and gold) | its MERGE into `silver.stg_transactions` is reported with the target only, without `bronze.raw_transactions` | the three bronze tables it reads and the two silver tables it writes ([`pipelines/airflow/dags/dp2_bronze_to_silver.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp2_bronze_to_silver.py)) |
 
 For DP1's branch write,
 [`spark-defaults.conf`
 L42-L44](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/conf/spark/spark-defaults.conf#L42-L44)
 also drops the branch from the dataset name ([`pipelines/airflow/dags/dp1_source_to_bronze.py`
-L39-L43](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp1_source_to_bronze.py#L39-L43),
-[dp1_source_to_bronze.py L54](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp1_source_to_bronze.py#L54),
-[dp1_source_to_bronze.py L59](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp1_source_to_bronze.py#L59);
+L42](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp1_source_to_bronze.py#L42);
 [novel_lakefs_wap.md](novel_lakefs_wap.md#how-it-is-wired)). For DP2, a probe on 2026-10-25 (OpenLineage 1.53,
-Delta 4) lost the source the same way with a SQL MERGE, without the cache and without source materialization; a MERGE
-from `bronze.raw_ref_province_mapping` kept its source.
+Delta 4) showed a SQL MERGE loses its source too, with the cache off and no source materialization. A MERGE from
+`bronze.raw_ref_province_mapping` kept its source.
 
 ## Lineage of the whole pipeline, with no lineage code in the jobs
 
@@ -112,13 +113,15 @@ the screenshots. DP2 was then one DAG, `dp2_bronze_to_gold`; its jobs are now na
 | Longest chain | from core banking Postgres through bronze, silver and the gold fact (dbt) to the features: 7 hops, 37 upstream entities |
 
 Each Spark action becomes one DataHub job `<dag>.<action>.<table>`, linked to the tables it read (`Consumes`) and
-wrote (`Produces`), such as `dp2_bronze_to_gold.execute_merge_into_command.stg_transactions` (now starting
-`dp2_bronze_to_silver.`). Tables carry hive URNs (`bronze.raw_transactions`), the names the Great Expectations (GE)
-assertions use; Postgres inputs keep their source identity (`core_banking.public.customers`).
+wrote (`Produces`), such as `dp2_bronze_to_gold.execute_merge_into_command.stg_transactions` (now
+`dp2_bronze_to_silver.execute_merge_into_command.stg_transactions`). Tables carry hive URNs (DataHub's unique name for
+an entity), such as `bronze.raw_transactions`, the names the Great Expectations (GE) assertions use. Postgres inputs
+keep their source identity (`core_banking.public.customers`).
 
 The export's way into bronze after the DP1 run of 2026-11-07: `core-banking-export/transactions`, `ingest_exports`
-and its Spark job, the lakeFS repository's `bronze/raw_transactions` (one dataset for every branch, thanks to the path
-pattern), then `merge_to_main` and `bronze.raw_transactions`:
+and its Spark job, the lakeFS repository's `bronze/raw_transactions`, then `merge_to_main` and
+`bronze.raw_transactions`. The repository dataset is one for every branch, because `spark-defaults.conf` removes the
+branch from the path:
 
 ![DataHub lineage of bronze/raw_transactions in the lakeFS repository (16 columns): core-banking-export/transactions, then ingest_exports and its Spark job, then the repository dataset, then the hovered task merge_to_main of dp1_source_to_bronze, then bronze.raw_transactions](../images/datahub_lineage_bronze.png)
 
@@ -143,13 +146,13 @@ DataHub shows 16 column mappings, for example:
 | `date_key` | `silver.stg_transactions.txn_date` | TRANSFORMATION (`date_format` + cast) |
 | `customer_sk` | `dim_customer.customer_sk` (point-in-time join) | IDENTITY |
 
-For silver it shows `stg_transactions.txn_unit <- raw_ref_province_mapping.new_unit_name`, the example the project
-plan asked for: the lookup from 63 provinces to 34 units in
+For silver it shows `stg_transactions.txn_unit <- raw_ref_province_mapping.new_unit_name`, the lookup from 63
+provinces to 34 units in
 [`pipelines/spark/build_silver.py`
 L20-L35](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/build_silver.py#L20-L35).
 The course's `inlets`/`outlets` are table-level and cannot declare this.
 
-## A new job needs nothing
+## Lineage of a job no DAG declares
 
 [`pipelines/spark/build_gold_pyspark.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/build_gold_pyspark.py)
 was written to compare with dbt. Airflow never runs it, and its entry point is plain Spark with no DataHub code
@@ -164,10 +167,10 @@ In the course (lesson L12, DAG `orders_pipeline`), every task declares its table
 
 | | Course (L12): `inlets` / `outlets` / emitter | OpenLineage |
 |---|---|---|
-| Lineage statements to write for this pipeline | one per job input and output: 57 | 0 (5 config lines + 1 jar, shared) |
+| Lineage statements to write for this pipeline | one per job input and output: 57 | 9 `inlets` / `outlets` on the 3 tasks with a missed hop, plus 5 config lines + 1 jar, shared |
 | Column-level | no | yes (16 mappings on the fact alone) |
 | New job / new table | edit the DAG | nothing |
-| Can drift from the code | yes (nothing checks a declaration against the code) | no (read from the executed plan) |
+| Can drift from the code | yes (nothing checks a declaration against the code) | no (read from the executed plan), except the 3 declared hops |
 | Cost when DataHub is down | DAG code must handle it | listener logs the HTTP error, the job goes on |
 
 ## Gotchas
@@ -175,7 +178,8 @@ In the course (lesson L12, DAG `orders_pipeline`), every task declares its table
 - `ContextFactory: Query execution is null: can't emit event` in the logs comes from commands without a query plan
   (e.g. `SET`) and is harmless.
 - `UnknownHostException: datahub-gms` in the listener log means those events were lost, while the jobs carried on:
-  every container must resolve `datahub-gms`, which failed while the Docker VM swapped.
+  every container must resolve `datahub-gms`, which failed while the Docker VM swapped. Fix: keep the VM out of swap;
+  in Airflow, dbt uses the `session` target instead of the Thrift Server ([airflow.md, Gotchas](airflow.md#gotchas)).
 
 ## Limits
 

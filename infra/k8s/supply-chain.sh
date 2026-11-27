@@ -1,13 +1,15 @@
 #!/bin/sh
-# Signed images (novel idea, docs/operations/novel_supply_chain.md): cosign signatures on the platform's images and a Kyverno
+# Signed images (docs/operations/novel_supply_chain.md): cosign signatures on the platform's images and a Kyverno
 # admission policy that lets only signed images of the platform registry run in card-support.
 #   sh infra/k8s/supply-chain.sh                      install / update (Kyverno, policy)
 #   sh infra/k8s/supply-chain.sh sign <repo> <tag>    sign a pushed image, e.g. card-support-mcp 265b1ba
-# The platform registry is GHCR, ghcr.io/cvinhnguyen; card-support-mcp is a public package, so the kind node and
-# Kyverno read it without a login (fraud-predictor is private and is not under the policy). Pushing the signature needs one: Jenkins has cosign in its image and uses its `docker login
-# ghcr.io`; by hand the cosign container gets GHCR_USER and GHCR_TOKEN (a classic PAT with write:packages) from the
-# environment. The private key is infra/.secrets/cosign.key, encrypted with COSIGN_PASSWORD (infra/.env); it only
-# exists in the signing process's environment. Signatures stay in the registry (no upload to the public Rekor log).
+# The platform registry is GHCR, ghcr.io/cvinhnguyen. card-support-mcp is a public package, so the kind node and
+# Kyverno read it without a login. fraud-predictor is private and is not under the policy.
+# Pushing the signature needs a login. Jenkins has cosign in its image and uses its `docker login ghcr.io`. By hand,
+# set GHCR_USER and GHCR_TOKEN (a classic personal access token with write:packages); the cosign container gets
+# them on its command line.
+# The private key is infra/.secrets/cosign.key, encrypted with COSIGN_PASSWORD (infra/.env). Its value reaches cosign
+# only through the environment variable COSIGN_KEY. Signatures stay in the registry (no upload to the public Rekor log).
 set -e
 cd "$(dirname "$0")"
 KYVERNO_CHART=3.9.1 COSIGN=ghcr.io/sigstore/cosign/cosign:v2.6.5 REGISTRY=${REGISTRY:-ghcr.io/cvinhnguyen}

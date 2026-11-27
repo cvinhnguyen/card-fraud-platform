@@ -1,10 +1,9 @@
-// CI/CD of the RAG data pipeline (Airflow DAG rag_ingest): unit tests of the steps -> the DAG imports in the Airflow
-// image -> build + push the ml image the steps run in, ghcr.io/cvinhnguyen/fraud-ml-train:<commit> -> release it
-// (Airflow Variable rag_image) -> run the DAG -> its
-// checks (row count, unique ids, text, embedding size, all documents, online = offline) must pass. Runs when the
-// steps, the DAG, the documents or the image changed (Jenkins polls main), or by hand. Needs Airflow up (profile
-// orch); Jenkins only holds the Airflow admin credential, not Airflow's own secrets. If the run or its checks fail,
-// post sets rag_image back to the image released before.
+// CI/CD of the RAG data pipeline (Airflow DAG rag_ingest). Stages: unit tests of the steps, the DAG imports in the
+// Airflow image, build and push the ml image the steps run in (ghcr.io/cvinhnguyen/fraud-ml-train:<commit>), release
+// it (Airflow Variable rag_image), then run the DAG, whose checks (row count, unique ids, text, embedding size, all
+// documents, online = offline) must pass. Runs when the steps, the DAG, the documents or the image changed (Jenkins
+// polls main), or by hand. Needs Airflow up (profile orch). Jenkins only holds the Airflow admin credential, not
+// Airflow's own secrets. If the run or its checks fail, post sets rag_image back to the image released before.
 pipeline {
   agent any
   options {

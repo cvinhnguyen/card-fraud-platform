@@ -3,19 +3,23 @@
   overview           the whole platform: every pipeline as a frame with its tasks in order, the stores between
                      them, the services and the people who use them
   system-layers-1-2  system diagram of Layers 1 + 2: every box is a deployable unit; arrows follow the data and
-                     carry it as a label, numbered per flow with one colour per flow (rubric of the README diagram)
+                     carry it as a label, numbered per flow with one colour per flow
   system-layer-3     system diagram of Layer 3, same rules: agents, gateway, model servers, RAG ingest, CI/CD,
                      observability
   deployment         where every unit runs: host, Docker Desktop VM (compose profiles), kind cluster (namespaces),
                      internet
+  cicd               CI/CD on its own page: the path every release shares, the model and agent releases, then
+                     one row per other pipeline, by layer
 
-A box shows a name, a logo and at most a few short bullets: what a part does is told mostly by the arrows, the tasks
-drawn inside a pipeline frame, and the tables under each picture. Logos: logos.json, each a data URI (Devicon, Simple Icons, the CNCF
-and LF AI artwork repositories, the projects' own repositories). Coordinates are explicit: the script warns when an
-arrow crosses a box or a label overlaps one, so a layout change is checked before anyone looks at the picture.
+A box shows a name, a logo and at most a few short bullets. The arrows, the tasks drawn inside a pipeline frame and
+the tables under each picture say most of what a part does. Logos: logos.json, each a data URI (Devicon, Simple
+Icons, the CNCF and LF AI artwork repositories, the projects' own repositories). Coordinates are explicit: the script
+warns when an arrow crosses a box or a label overlaps one, so a layout change is checked before anyone looks at the
+picture.
 
 Usage: python docs/diagrams/platform.py [name ...]  ->  docs/images/platform-<name>.svg (+ .png through headless
-       Chrome, if found) for every view (or only the named ones), and the arrow tables of docs/architecture.md.
+       Chrome or Edge, if found) for every view (or only the named ones). It also prints the arrow tables to paste
+       into docs/architecture.md.
 """
 import json
 import shutil
@@ -420,7 +424,7 @@ def markers() -> str:
         f'markerUnits="userSpaceOnUse"><path d="M9,0 L0,4 L9,8 z" fill="{INK2}"/></marker>' + \
         "".join(f'<marker id="ah-back-{k}" markerWidth="9" markerHeight="8" refX="1" refY="4" orient="auto" '
                 f'markerUnits="userSpaceOnUse"><path d="M9,0 L0,4 L9,8 z" fill="{v[2]}"/></marker>'
-                for k, v in ALL_FLOWS.items())   # the answer end of a call
+                for k, v in ALL_FLOWS.items())   # reversed heads, drawn at the reply end of a request
 
 
 def panel(x, y, w, h, title, fill, stroke, dashed=False, note=""):
@@ -527,8 +531,8 @@ def system_layers_1_2():
         Arrow("S", 5, "approve / step_up / decline", [api.left(0.68), B["card"].right(0.68)], 0.5, "d",
               desc="Decision by the two thresholds; rule fallback when the model is late or down"),
         Arrow("S", 6, "decision + features", [api.bottom(0.12), (api.x + 20, 248), (c(1) + 85, 248), kafka.top(85 / kafka.w)],
-              0.55, desc="Every decision is logged to Kafka topic fraud_predictions, the record of decisions (scoring never waits "
-                         "on it)"),
+              0.55, desc="Every decision is logged to Kafka topic fraud_predictions, the record of decisions (a Kafka outage "
+                         "adds at most 50 ms, then the record is dropped; the decision never fails)"),
         Arrow("R", 1, "card payments", [B["card"].right(0.9), (GAPX, B["card"].y + BH * 0.9), (GAPX, kafka.y + 30),
                                    kafka.left(30 / kafka.h)], 0.5, "l",
               desc="Every authorization (retries included) to Kafka topic card_authorizations (generator/producer.py replays "
@@ -791,6 +795,7 @@ def system_layer_3():
               desc="Agent pipelines fetch the prompt labelled production for each agent"),
         Arrow("C", 3, "image + signature", [b["jenkins"].bottom(0.8), (o2 + 136, jb + 60), (2180, jb + 60),
                                             (2180, q(5) + 42), b["registry"].right()],
+              # badge on the drop at x 2180, 36 px under the row-1 boxes: path length up to there / total length
               (60 + 2180 - o2 - 136 + q(1) + BH + 36 - jb - 60) / (60 + 2180 - o2 - 136 + q(5) + 42 - jb - 60 + 42), "l",
               desc="MCP pipeline: tests (coverage gate 90 %), mutation test, image build, push to ghcr.io, cosign signature"),
         Arrow("C", 4, "signed image", [b["registry"].top(110 / BW), (o3 + 110, r3_bot + 30), (gr - 26, r3_bot + 30),
@@ -811,7 +816,8 @@ def system_layer_3():
                                             (2200, q(5) + BH + 28), (x2 + 146, q(5) + BH + 28), b["airflow"].bottom(146 / BW)],
               0.62, "d", desc="RAG pipeline: sets Variable rag_image to the new image, triggers rag_ingest (Airflow REST API)"),
         Arrow("O", 1, "gateway\nmetrics", [(gr, g_top + 42), b["prom"].left(42 / BH)],
-              desc="Gateway metrics: requests per route and backend, LLM tokens, time to first token, PII guardrail hits"),
+              desc="Gateway metrics: requests per route and backend, LLM tokens, time to first token, PII (personal data) "
+                   "guardrail hits"),
         Arrow("O", 2, "tool metrics", [(gr, q(3) + 42), (o1 + 85, q(3) + 42), b["prom"].bottom()], 0.3, "d",
               desc="MCP servers' metrics (one ServiceMonitor each): calls, failures and latency per tool"),
         Arrow("O", 3, "time\nseries", [b["prom"].right(), b["grafana"].left()], side="d",
@@ -821,7 +827,8 @@ def system_layer_3():
         Arrow("O", 5, "2 to 4\nreplicas", [b["keda"].left(), (fx + fw, q(1) + 42)], side="u",
               desc="KEDA sets each agent's replicas between 2 and 4"),
         Arrow("O", 6, "trace spans", [(fx + fw - 20, fy), (fx + fw - 20, fy - 16), (o2 + 85, fy - 16), b["jaeger"].top()],
-              0.6, "u", desc="Agents send spans over OTLP; the gateway's spans join the same traces (one conversation: about 20)"),
+              0.6, "u", desc="Agents send spans over OTLP (the OpenTelemetry protocol); the gateway's spans join the same "
+                             "traces (one conversation: about 20)"),
     ]
 
     W = 2240
@@ -1097,7 +1104,7 @@ def deployment():
 
 
 # ---------------------------------------------------------------- overview
-NOVEL = "#c2255c"   # the four novel ideas: raspberry, >= 15 OKLab x100 from every flow colour (dataviz validator)
+NOVEL = "#c2255c"   # the four novel ideas: raspberry, >= 15 OKLab x100 from every flow colour
 # The flows of the overview's arrows (colours of FLOWS / FLOWS3). Training and release is also dashed: its purple is
 # close to the streaming blue for deutan readers, so the dash tells them apart without colour.
 OVERVIEW_FLOWS = {
@@ -1117,7 +1124,7 @@ def novel_tag(xr, y, text="NOVEL IDEA") -> str:
     w = text_w(text, 8.5, True, 0.06) + 14
     return (f'<rect x="{xr - w}" y="{y}" width="{w}" height="16" rx="8" fill="{NOVEL}"/>'
             + t(xr - w / 2, y + 11.3, text, 8.5, "#ffffff", "middle", 700, mono=True, spacing=0.06))
-KINDS = {   # kind of a box on the overview -> fill, outline
+KINDS = {   # kind of a box -> fill, outline (overview, deployment and CI/CD diagrams)
     "out": ("#f1f2f4", "#8a91a3"),       # a system outside the platform
     "job": ("#edf7ee", "#5fa66c"),       # a pipeline or job: it processes data
     "svc": ("#ffffff", "#8a93a6"),       # a service: it answers requests
@@ -1163,9 +1170,9 @@ def info(x, y, w, title, tech="", bullets=(), kind="svc", ico="", novel="", pad=
 
 
 def overview():
-    """The front page, for a reader who does not know the project: few boxes, each with its name, its technology and
-    what it does in plain bullets; an arrow goes from the part that sends data (or a call) to the part that receives
-    it, with what moves written on it. Details of every step are on the system diagrams."""
+    """The front page, for a reader who does not know the project. It has few boxes, each with its name, its
+    technology and what it does in plain bullets. An arrow goes from the part that sends data (or a call) to the part
+    that receives it, with what moves written on it. Details of every step are on the system diagrams."""
     W = 2640
     body, arrows = [], []
 
@@ -1913,7 +1920,7 @@ def cicd():
 
 # ---------------------------------------------------------------- output
 def render(name: str, svg: str, prefix: str = "platform-") -> None:
-    """Write the SVG and, when Chrome or Edge is installed, a 2x PNG screenshot of it next to it."""
+    """Write the SVG and, when Chrome or Edge is installed, a PNG at 2x scale in the same folder."""
     path = OUT / f"{prefix}{name}.svg"
     path.write_text(svg, encoding="utf-8", newline="\n")   # LF on Windows too (.gitattributes)
     chrome = next((p for p in (shutil.which("chrome"), shutil.which("google-chrome"), shutil.which("chromium"),

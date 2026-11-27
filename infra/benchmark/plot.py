@@ -20,7 +20,11 @@ def stages(run):
 
 
 def memory(run):
-    """Minutes since the first sample and llama-server's working set in GiB, from the run's memory.csv."""
+    """Minutes since the first sample and llama-server's working set in GiB, from the run's memory.csv.
+
+    A separate sampler on the Windows host, not in the repo, writes memory.csv during the run: one row every 5 s with
+    the columns time, free_mb, llama_private_mb, llama_ws_mb, vram_mb.
+    """
     rows = [r for r in csv.DictReader((ROOT / "results" / run / "memory.csv").open()) if int(r["llama_ws_mb"] or 0)]
     t0 = sum(int(x) * 60 ** (2 - i) for i, x in enumerate(rows[0]["time"].split(":")))
     return ([(sum(int(x) * 60 ** (2 - i) for i, x in enumerate(r["time"].split(":"))) - t0) / 60 for r in rows],

@@ -1,8 +1,9 @@
 """Schema evolution demo 1: reading every export file at once, with and without mergeSchema.
 
 Export files before 2024-07-02 have no auth_method / three_ds_version. Without mergeSchema Spark takes the schema of
-one file (the oldest here), so the two columns silently disappear for every row, including the 6.7M rows that have
-them. ingest_bronze.py therefore reads with mergeSchema (and Delta's mergeSchema on write: demo 2 in docs).
+one file (the oldest here), so the two columns silently disappear for every row, including the rows that have them
+(6,989,616 on 2026-10-25). ingest_bronze.py therefore reads with mergeSchema, and appends with Delta's mergeSchema
+too (demo 2 in docs/performance/spark_optimization.md).
 
 Usage (repo root):
   docker compose -f infra/docker-compose.yaml exec spark-master /opt/spark/bin/spark-submit /opt/jobs/schema_evolution_read.py

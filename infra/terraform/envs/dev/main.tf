@@ -8,7 +8,7 @@
 #   kubectl --kubeconfig ../../../.secrets/aks-kubeconfig get nodes
 #   terraform destroy -var admin_cidr=0.0.0.0/32      # when done: the VM and the node cost by the hour
 #
-# State is local (gitignored). ponytail: one person runs this; move it to an azurerm backend when a team shares it.
+# State is local (gitignored) because one person runs this; move it to an azurerm backend when a team shares it.
 locals {
   name = "cardfraud-${var.env}"
   tags = { project = "card-fraud-platform", env = var.env, managed_by = "terraform" }

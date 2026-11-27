@@ -1,7 +1,7 @@
 # Storage optimization
 
-Layout on disk decides read speed: an analyst opening one card's last 90 days wants the answer at once, and a
-monthly report should not open thousands of tiny files. Spark and Trino scan the lakehouse (Delta tables on
+How the data is laid out on disk sets how fast queries read it. An analyst opening one card's last 90 days wants the
+answer at once, and a monthly report should not open thousands of tiny files. Spark and Trino scan the lakehouse (Delta tables on
 SeaweedFS); the serving database (Postgres) answers small queries from people. The lakehouse is tuned by file layout
 (how rows are split into files and sorted inside them), Postgres by indexes, each measured before and after.
 
@@ -19,7 +19,7 @@ SeaweedFS); the serving database (Postgres) answers small queries from people. T
 |---|---|---|---|
 | [Lakehouse](#lakehouse-layout) | card lookup on the month-partitioned table: 14.8 s, 6,800 small files | `OPTIMIZE ZORDER BY (card_id)`: small files packed, rows sorted by card | 0.71 s, 34 files |
 | [Postgres](#serving-database-postgres) | one card's payments: Parallel Seq Scan, 78.5 ms | B-tree `(card_id, txn_ts DESC)` | Index Scan, 0.053 ms |
-| Postgres | 7-day spend per unit: Parallel Seq Scan, 68.6 ms | BRIN (block range) index `(txn_ts)` | Bitmap Heap Scan, 17.0 ms |
+| Postgres | 7-day spend per province-level unit: Parallel Seq Scan, 68.6 ms | BRIN (block range) index `(txn_ts)` | Bitmap Heap Scan, 17.0 ms |
 
 ## Where it fits
 
@@ -28,6 +28,17 @@ SeaweedFS); the serving database (Postgres) answers small queries from people. T
   ([schema_design.md](../data-platform/schema_design.md)).
 - A Spark job copies the last 180 days of `fact_transaction` to the serving database for dashboards and analysts.
 - The benchmark tables under `s3a://lakehouse/lab/` are not in the metastore and touch nothing the pipelines read.
+
+## How it works
+
+1. `storage_layout.py` writes `gold.fact_transaction` to `s3a://lakehouse/lab/` twice, partitioned by raw city and by
+   month ([Writes](#writes-small-files-before-packed-files-after)).
+2. It runs `OPTIMIZE`, then `OPTIMIZE ZORDER BY (card_id)`, on the month layout and times three queries on every
+   layout ([Queries on each layout](#queries-on-each-layout)).
+3. `load_serving.py` copies the last 180 days of `fact_transaction` into the Postgres table `mart.obt_card_txn`
+   ([Serving database](#serving-database-postgres)).
+4. `serving_indexes.sql` runs both query patterns with `EXPLAIN` before and after it adds a B-tree and a BRIN index
+   ([Serving database](#serving-database-postgres)).
 
 ## Run it
 

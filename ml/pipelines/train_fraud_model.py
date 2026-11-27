@@ -106,7 +106,7 @@ def env(task, memory: str = "2Gi", cpu: str = "1"):
     task.set_env_variable("MLFLOW_TRACKING_URI", "http://mlflow:5000")
     task.set_env_variable("ML_IMAGE", IMAGE)
     # request < limit: without a request Kubernetes reserves the whole limit, and next to KFP's own pods (3.5 GiB
-    # requested) a 5 GiB step cannot be scheduled on the single 7.75 GiB node. One run at a time fits the limits.
+    # requested) the 6 GiB step cannot be scheduled on the single 7.75 GiB node. One run at a time fits the limits.
     task.set_memory_request("1Gi").set_memory_limit(memory).set_cpu_limit(cpu).set_caching_options(False)
     return task
 

@@ -14,8 +14,8 @@ spec:
   title: Card data tools
   description: >-
     get_card_data (live card features, Feast online store on Redis) and get_policy_chunk (bank document section by
-    id, Feast online store on pgvector). FastAPI + pydantic, /healthz and /readyz probes. Reached only through
-    agentgateway /mcp/card-data, with card-data-agent's API key.
+    id, Feast online store on pgvector). FastAPI + pydantic, /healthz and /readyz probes. Its MCP endpoint is reached
+    only through agentgateway /mcp/card-data, with card-data-agent's API key; its REST API is public behind NGINX.
   remote:
     type: streamable-http
     url: http://agentgateway-proxy.agentgateway-system.svc.cluster.local/mcp/card-data

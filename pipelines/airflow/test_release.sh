@@ -1,6 +1,6 @@
 #!/bin/sh
 # Self-check of release.sh on a temporary directory: seed, install, switch, rollback, pruning. Runs in the Airflow
-# image in CI (pipelines/airflow/Jenkinsfile, stage DAG check), or anywhere with GNU coreutils:
+# image in CI (pipelines/airflow/Jenkinsfile, stage Unit tests), or anywhere with GNU coreutils:
 #   sh pipelines/airflow/test_release.sh
 set -eu
 S="$(cd "$(dirname "$0")" && pwd)/release.sh"

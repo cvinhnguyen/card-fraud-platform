@@ -1,9 +1,10 @@
-"""Account takeover patterns on app events with Flink CEP (SQL MATCH_RECOGNIZE), one job, three patterns:
+"""Account takeover (ATO) patterns on app events with Flink CEP (complex event processing, SQL MATCH_RECOGNIZE), one
+job, three patterns:
 
   takeover          password_reset -> add_payee -> transfer within 10 minutes (what ato_sequence.py does by hand)
   blocked_takeover  password_reset -> a failed biometric_verify within 10 minutes, at the new-device check after the
                     login or at the amount check before a transfer: the identity check stopped a takeover attempt
-                    (from 2024-07-01, Decision 2345)
+                    (from 2024-07-01, State Bank of Vietnam Decision 2345/QD-NHNN)
   split_transfers   add_payee -> two transfers of 9,000,000-9,999,999 VND to that payee within 30 minutes: amounts
                     kept just below the 10M identity check, as malware on the victim's own phone does (no new device,
                     no password reset)

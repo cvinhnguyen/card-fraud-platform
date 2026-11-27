@@ -1,19 +1,25 @@
 // CD of the fraud model server (KServe, kind namespace serving). The MLflow aliases of card_fraud_xgb say what runs:
-// production -> InferenceService card-fraud, challenger -> card-fraud-challenger (the A/B test, only while it differs
-// from production). For each model that is not live yet: fetch it -> release check (pytest in the image) -> build +
-// push ghcr.io/cvinhnguyen/fraud-predictor:v<model version>-<commit> -> sign -> apply with the annotation
-// fraud.platform/model-version -> wait Ready -> smoke test (predict answers that version). A failure re-applies the
-// image each InferenceService ran before. Then a new production model becomes the Drift API's reference.
-// Human steps: a production release needs no approval here, because a person moving the alias production in MLflow
-// is the approval. A new challenger is deployed with no traffic; the Scoring API's A/B split goes on only after a
-// person approves at the input "Start the A/B test". After 7 days without an answer, or on Abort, the build ends as
-// aborted, the split stays off and the challenger keeps running with no traffic (a manual run asks again). The
-// approver is recorded in the build log and on the InferenceService (fraud.platform/ab-approved-version, -by).
-// Checked every 15 min (an alias moved in MLflow), run when services/predictor or the manifests changed (Jenkins
-// polls main), or by hand.
+// the model behind production runs as the InferenceService card-fraud, the one behind challenger as
+// card-fraud-challenger. The challenger is the A/B test and runs only while it differs from production.
+// For each model that is not live yet, the stages:
+//   1. fetch the model from MLflow
+//   2. release check: pytest in the image
+//   3. build and push ghcr.io/cvinhnguyen/fraud-predictor:v<model version>-<commit>, then sign it
+//   4. apply it with the annotation fraud.platform/model-version and wait until it is Ready
+//   5. smoke test: predict answers with that version
+// A failure re-applies the image each InferenceService ran before. A new production model then becomes the Drift
+// API's reference.
+// A production release needs no approval here: a person moving the alias production in MLflow is the approval.
+// A new challenger starts with no traffic. The Scoring API's A/B split goes on only after a person approves at the
+// input "Start the A/B test". If nobody answers in 7 days, or someone aborts, the build ends as aborted. The split
+// stays off and the challenger keeps running with no traffic; a manual run asks again. An approval is recorded in
+// the build log and in the challenger's annotations fraud.platform/ab-approved-version and
+// fraud.platform/ab-approved-by.
+// Jenkins runs this every 15 minutes to catch a moved MLflow alias, after a change to services/predictor or the
+// manifests (it polls main), and by hand.
 // No disableConcurrentBuilds: a build waiting for approval must not hold up the next production release. The stage
-// Release holds the single executor (casc.yaml numExecutors: 1) from start to end, so two releases never interleave;
-// the wait for approval holds no executor (agent none).
+// Release holds the single executor (casc.yaml numExecutors: 1) from start to end, so two releases never interleave.
+// The wait for approval holds no executor (agent none).
 
 // The rollback, run when a stage below fails or the build is aborted in it (not when it is only unstable: a failed
 // Drift reference step leaves the new model serving). Every InferenceService this build applied goes back to the image

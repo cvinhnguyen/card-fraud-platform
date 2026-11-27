@@ -1,11 +1,11 @@
 """Pure rules of the tools, no I/O, so they are tested on their own (boundaries, properties, mutations).
 
-realtime_now  what the stored real-time counts mean now: Flink writes a count only when the card is used, so a
-              count older than its window describes a past moment and is 0 now (the same rule as the model's
-              on-demand view `fraud_request_features`)
+realtime_now  what the stored real-time counts mean now. Flink writes a count only when the card is used, so a
+              count older than its window describes a past moment and is 0 now. The model's on-demand view
+              `fraud_request_features` applies the same rule.
 rank          cosine similarity of the question to each candidate chunk, best first. Feast 0.66's
-              retrieve_online_documents_v2 can attach one chunk's values to another chunk's id, so the server
-              only takes candidate ids from it and ranks the chunks it reads by id itself
+              retrieve_online_documents_v2 can attach one chunk's values to another chunk's id. So the server
+              takes only the candidate ids from it, reads those chunks by id and ranks them itself.
 """
 import math
 from datetime import datetime, timezone

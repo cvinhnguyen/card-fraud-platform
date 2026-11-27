@@ -1,8 +1,10 @@
-// CI/CD of the training pipeline (Kubeflow Pipelines, ml/pipelines/train_fraud_model.py): unit tests in the ml
-// image's test stage (registry, training, the compiled pipeline's image pin) -> build + push the code image
-// ghcr.io/cvinhnguyen/fraud-ml-train:<sha> -> compile the pipeline pinned to that tag and upload it as KFP pipeline
-// version <sha> -> check every step of the uploaded version runs that image -> release it to the drift DAG (Airflow
-// Variable train_release). Runs when the pipeline, the ML library, the Feast repo or the image changed (Jenkins polls
+// CI/CD of the training pipeline ml/pipelines/train_fraud_model.py on Kubeflow Pipelines (KFP). Stages:
+//   1. unit tests in the ml image's test stage: registry, training, the compiled pipeline's image pin
+//   2. build and push the code image ghcr.io/cvinhnguyen/fraud-ml-train:<sha>
+//   3. compile the pipeline pinned to that tag and upload it as KFP pipeline version <sha>
+//   4. check that every step of the uploaded version runs that image
+//   5. release it to the drift DAG (Airflow Variable train_release)
+// Runs when the pipeline, the ML library, the Feast repo, the image or these unit tests changed (Jenkins polls
 // main), or by hand. Needs the kind cluster with KFP (NodePort 31888) and Airflow (profile orch) up.
 //
 // Versioning: one id, the git short sha, is the image tag and the pipeline version name. Each training run tags its

@@ -1,7 +1,9 @@
-"""Speculative decoding on the agents' kind of answers: each eval question (agents/eval/dataset.jsonl) with its bank
-document as context, straight to llama.cpp, decoded as the agents decode (temperature 0.8, here seeded). The answers
-quote the document, so an n-gram drafter that looks the next tokens up in the prompt can propose several tokens and the
-model verifies them in one pass. llama.cpp reports per request how many tokens were drafted and accepted.
+"""Measure speculative decoding on answers like the agents give.
+
+Each eval question (agents/eval/dataset.jsonl) goes straight to llama.cpp with its bank document as context. It is
+decoded as the agents decode (temperature 0.8), but seeded. The answers quote the document, so an n-gram drafter that
+looks the next tokens up in the prompt can propose several tokens, and the model verifies them in one pass. llama.cpp
+reports per request how many tokens were drafted and accepted.
 
   LLM_URL=http://127.0.0.1:8085 LLM_API_KEY=... python infra/benchmark/spec_decoding.py <name>
   -> infra/benchmark/results/spec-<name>.json; run once per llama-server configuration (see docs/llm-platform/llm_benchmark.md)

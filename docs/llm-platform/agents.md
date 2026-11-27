@@ -1,11 +1,11 @@
 # Card support agents, MCP servers and agent gateway
 
-Layer 3, the large language model (LLM) and agent platform, gives support workers three AI agents that answer a
-customer's card question (why was my payment declined, what does a withdrawal abroad cost?) from the card's recent
-activity, the fraud model's verdict and the bank's card policies. The coordinator asks two specialists, the card data
-agent and the risk agent, which call three tool servers over MCP (the Model Context Protocol). Every call goes through
-agentgateway, which checks the caller's key and allows only what it needs. The model is in
-[llm_platform.md](llm_platform.md).
+Layer 3, the large language model (LLM) and agent platform, gives support workers three AI agents for customers' card
+questions, such as "why was my payment declined?" or "what does a withdrawal abroad cost?". The agents answer from the
+card's recent activity, the fraud model's verdict and the bank's card policies. The coordinator asks two specialists,
+the card data agent and the risk agent, which call three tool servers over MCP (the Model Context Protocol). Every
+agent call goes through agentgateway, which checks the caller's key and allows only what it needs (the model behind
+it is in [llm_platform.md](llm_platform.md)).
 
 | | |
 |---|---|
@@ -129,7 +129,7 @@ that calls that route with the key of the server's agent, from a Secret synced f
 
 | Policy | Setting | Why |
 |---|---|---|
-| Authentication | `apiKeyAuthentication: Strict`, keys stored as SHA-256 hashes with a user id | no known key, no access |
+| Authentication | `apiKeyAuthentication: Strict`, keys stored as SHA-256 hashes with a user id | a caller with no key gets 401 |
 | Tool authorization | per route: `apiKey.user_id == "card-data-agent"` on `/mcp/card-data`, `apiKey.user_id == "risk-agent"` on `/mcp/fraud-score` and `/mcp/policy-rag` | least privilege; the rule filters `tools/list` too, so an agent does not even see the other servers' tools |
 | Rate limit | 300 requests a minute, burst 50, per server | a looping agent cannot flood the stores |
 | Session routing | `Stateless` | any replica answers any call (rolling updates, scaling) |
@@ -140,9 +140,9 @@ L38-L41](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602
 The policy ([gateway.yaml L30-L53](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/card_support_mcp/chart/templates/gateway.yaml#L30-L53)):
 
 ```yaml
-# Who: an API key from agentgateway-api-keys. How much: a request rate limit. What: only the key of this server's
-# agent sees its tools (the rule runs once per tool, in tools/list and in tools/call); any other key, even a valid
-# one, sees no tool here.
+# Callers need an API key from agentgateway-api-keys, and the route has a request rate limit. Only the key of this
+# server's agent sees its tools: the rule runs once per tool, in tools/list and in tools/call. Any other key, even a
+# valid one, sees no tool here.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata:
@@ -166,8 +166,9 @@ spec:
             - {{ printf "apiKey.user_id == %q" (required "agent: the gateway key user allowed to use these tools" .Values.agent) | quote }}
 ```
 
-Tested from Git Bash through a port-forward with shell functions `mcp` and `tools` (one curl `POST /mcp/<server>`, key
-as Bearer token, JSON-RPC body; stateless servers need no `initialize` before `tools/list`):
+The checks ran from Git Bash through a port-forward, with two shell functions, `mcp` and `tools`. Each sends one curl
+`POST /mcp/<server>` with a JSON-RPC body and the key as a Bearer token. The servers are stateless, so `tools/list`
+needs no `initialize` first:
 
 - With no key, a route answers 401.
 - The card data agent's key sees `get_card_data` and `get_policy_chunk` on `/mcp/card-data`, and the risk agent's key
@@ -194,20 +195,23 @@ public route [a2a-gateway.yaml L69-L104](https://github.com/cvinhnguyen/card-fra
 | `a2a-coordinator` (`/a2a/coordinator`) | key user `support-app` only (the support chat, the coordinator pipeline's smoke test) | API key, `apiKey.user_id == "support-app"`, same rate limit |
 
 The gateway rewrites each agent card's URL to its own, so A2A clients stay on it. The risk agent's A/B split also
-happens here (weights and the `x-agent-variant` header, [ab_testing.md](ab_testing.md)). Checked live: a pod that
-calls the risk agent or an MCP server directly times out; `/a2a/coordinator` refuses a missing key (401) and the
-coordinator's key (403) and accepts the support app's; the internal route refuses the support app (403) and accepts the coordinator; the card URL is the gateway's:
+happens here (weights and the `x-agent-variant` header, [ab_testing.md](ab_testing.md)). Checked live:
+
+- A pod that calls the risk agent or an MCP server directly times out.
+- `/a2a/coordinator` refuses a missing key (401) and the coordinator's key (403), and accepts the support app's.
+- The internal route refuses the support app (403) and accepts the coordinator.
+- The agent card's URL is the gateway's.
 
 ![A2A routes: /a2a/coordinator accepts only the support-app key, the internal route only the coordinator's key; the card URL is rewritten to the gateway](../images/gateway_a2a.png)
 
 ## The three MCP servers
 
 [`services/card_support_mcp/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/card_support_mcp)
-is one FastAPI code base run as three servers. `MCP_SERVER` picks the server, and the app registers only its tools,
-both as MCP tools on `/mcp` (streamable HTTP, stateless, for the agents) and as REST routes under `/v1` (for people,
-the tests and the load test). Each server is its own Helm release (Deployment, probes, Secret, network policy, gateway
-route,
-key, kagent tool server, registry entry).
+is one FastAPI code base run as three servers. `MCP_SERVER` picks the server, and the app registers only its tools.
+The agents call them as MCP tools on `/mcp` (streamable HTTP, stateless). People, the tests and the load test call the
+same tools as REST routes under `/v1`. Each server is its own Helm release with its Deployment, probes, network policy,
+gateway route and kagent tool server. `infra/k8s/secrets.sh` creates its Secret and the gateway key of its agent, and
+`agents/registry/catalog.yaml` holds its registry entry.
 
 | Server | REST | Reads | `/readyz` checks | Secret |
 |---|---|---|---|---|
@@ -305,12 +309,12 @@ With no fraud-score pod Ready, the risk agent fails every question, even those t
 
 ### Async
 
-Every handler is `async`. The HTTP clients (embeddings, Scoring API) are one pooled `httpx.AsyncClient` each, and the
-Feast reads with no async API (the pgvector store) run in `asyncio.to_thread`, so one slow search does not hold up
-other requests (Feast reads in
-[`services/card_support_mcp/app/clients.py`
-L64-L77](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/card_support_mcp/app/clients.py#L64-L77),
-HTTP clients in [clients.py L88-L122](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/card_support_mcp/app/clients.py#L88-L122)).
+Every handler is `async`. The embedding and Scoring API clients are one pooled `httpx.AsyncClient` each
+([`services/card_support_mcp/app/clients.py`
+L88-L122](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/card_support_mcp/app/clients.py#L88-L122)).
+Feast has no async API for the pgvector store, so those reads run in `asyncio.to_thread`, and one slow search does not
+hold up other requests
+([clients.py L64-L77](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/card_support_mcp/app/clients.py#L64-L77)).
 The card-data load test is in [testing.md](../operations/testing.md#load-test-locust-1).
 
 ### Deployed with Helm: one release per server, rolling update, automatic rollback
@@ -403,11 +407,12 @@ The trigger
         ignoreNullValues: "true"
 ```
 
-Test on 2026-10-25: the load test's locust pod ([testing.md](../operations/testing.md#load-test-locust-1)) in
-`card-support`, 10 users for 4 minutes against the Service, `NEW_CONNECTION=1`
+The test ran on 2026-10-25. The load test's locust pod ([testing.md](../operations/testing.md#load-test-locust-1))
+ran in `card-support` with 10 users for 4 minutes against the Service, with `NEW_CONNECTION=1`
 ([`services/card_support_mcp/locustfile.py`
-L29-L32](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/card_support_mcp/locustfile.py#L29-L32)):
-12,830 requests, 53.6 per second, 0 failures, p95 27 ms (MCP `get_card_data` p95 36 ms). Report:
+L29-L32](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/card_support_mcp/locustfile.py#L29-L32)).
+It sent 12,830 requests, 53.6 per second, with 0 failures. The p95 latency (95th percentile) was 27 ms, and 36 ms for
+MCP `get_card_data`. The report is
 [`locust_card_data_scaling.html`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/docs/images/locust_card_data_scaling.html).
 
 | Moment | Requests/s (all pods) | Replicas | Per pod |
@@ -457,7 +462,9 @@ spec:
   scaleTargetRef: {name: {{ $name }}}
   minReplicaCount: {{ $as.minReplicas }}
   maxReplicaCount: {{ $as.maxReplicas }}
-  pollingInterval: 15   # scale-down: the HPA's 5 min stabilization (cooldownPeriod applies only to scale-to-zero)
+  # KEDA checks the request rate every 15 s. Scale-down waits out the HPA's 5-minute stabilization window;
+  # cooldownPeriod applies only to scale-to-zero.
+  pollingInterval: 15
   triggers:
     - type: prometheus
       metadata:
@@ -480,8 +487,8 @@ Scaling tests, locust sending conversations to the gateway's `/a2a/coordinator`:
 | [`locust_agents_a2a.html`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/docs/images/locust_agents_a2a.html) | 6 users, 5 minutes | 37, 0 failures | p95 85 s |
 | 2026-10-21, locust in a container on the kind network | 6 users for 3 minutes | 18, 0 failures | coordinator at 4 replicas and risk-agent-b at 3 right after |
 
-In the 2026-10-21 run the HPA events give the reason, the request rate through the gateway (`s0-prometheus`) above
-target; the older events at the top are the HPAs' creation and an earlier coordinator rise and fall:
+In the 2026-10-21 run, the HPA events show why it scaled: the request rate through the gateway (`s0-prometheus`) was
+above target. The older events at the top are the HPAs' creation and an earlier coordinator rise and fall:
 
 ![locust summary, the HPAs after the run, and the SuccessfulRescale events: coordinator 2 to 3 to 4, risk-agent-b 2 to 3](../images/keda_agents_scaling.png)
 
@@ -599,11 +606,11 @@ citation through.
 ### The fix in the real chat
 
 The coordinator was deployed with prompt v2 from Langfuse (the pipeline's
-`helm upgrade ... --set promptVersions.coordinator=2`), policy-rag left down, and the same question sent through
-`https://support.<domain>/a2a/coordinator`. The local chat model could not run next to the cluster that night (the PC
-crashed when it did), so route `llm` sent every model call to version B of the [LLM A/B test](ab_testing.md),
-Qwen3.8-27B on Groq (weights 0/100 for the test, then back to 100/0 from `infra/k8s/agentgateway.yaml`). The task
-completed in 32 s, keeping the card data and reporting the rest:
+`helm upgrade ... --set promptVersions.coordinator=2`), with policy-rag left down. The same question then went through
+`https://support.<domain>/a2a/coordinator`. That night the local chat model could not run next to the cluster: the PC
+crashed when it did. So route `llm` sent every model call to Qwen3.8-27B on Groq, version B of the LLM A/B test
+([ab_testing.md](ab_testing.md)). The weights were 0/100 for the test, then went back to 100/0 from
+`infra/k8s/agentgateway.yaml`. The task completed in 32 s, keeping the card data and reporting the rest:
 
 > **Risk score and the dispute policy — not available right now**
 > I wasn't able to complete the fraud/risk check on that payment, so I can't tell you how that 2,500,000 VND
@@ -612,9 +619,7 @@ completed in 32 s, keeping the card data and reporting the rest:
 > rule I haven't verified. Please check back with us in a little while so we can run that check for you.
 
 Two earlier Groq tries did not count: one was cut off by a lower output cap set for the free tier's rate limit, and in
-the other the model misspelled the risk agent's tool name on a retry, so Groq rejected the call. Still untested: the
-real chat with the local Qwen3-8B and the risk agent down, and a full answer with a real score and policy chunk, which
-needs all three MCP servers ready before the question goes in.
+the other the model misspelled the risk agent's tool name on a retry, so Groq rejected the call.
 
 ## Chat with the agents (kagent UI)
 
@@ -628,7 +633,8 @@ and the three MCP servers with the tools kagent found, 3 servers and 4 tools:
 
 ![kagent UI: the three MCP tool servers and their tools, 3 servers and 4 tools](../images/mcp3_kagent_servers.png)
 
-A chat with the coordinator on 2026-10-24:
+In a chat on 2026-10-24, the coordinator asked the card data agent and the risk agent. It answered that the card made 3
+payments in the last 30 days and that a 2,500,000 VND point-of-sale (POS) payment would be approved:
 
 ![A chat with the coordinator on 2026-10-24: it asks the card data agent and the risk agent, then answers: 3 payments in the last 30 days, and a 2,500,000 VND POS payment would be approved](../images/agents_ui_chat.png)
 
@@ -699,5 +705,11 @@ An agent can reach an MCP server, the model server or another agent only through
   ([novel_eval_gate.md](novel_eval_gate.md#proof)). The check stays because it makes `helm --atomic` roll back a
   release that cannot reach its upstream; checking the upstream only in the startup probe would keep that without
   failing questions.
+
+## Limits
+
+- The real chat with the local Qwen3-8B and the risk agent down is still untested.
+- So is a full answer with a real score and policy chunk. It needs all three MCP servers ready before the question goes
+  in.
 
 Coursework rubric: A8, A16 to A27.

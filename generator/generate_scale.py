@@ -1,4 +1,5 @@
-"""100 GB offline dataset (P9): the nightly transaction exports at scale, generated in parallel, straight to S3.
+"""100 GB offline dataset (docs/performance/scale_100g.md): the nightly transaction exports at scale, generated
+in parallel, straight to S3.
 
 Same generator code and config as generate.py (merchant + city skew, cross-border, old province names, 2% export
 duplicates, auth columns from 2024-07-01), with larger volumes. Differences, all for scale:
@@ -10,7 +11,7 @@ duplicates, auth columns from 2024-07-01), with larger volumes. Differences, all
     disputes, Postgres load)
 The 1 GB dataset (generate.py) is untouched: different prefix, different volumes.
 
-Usage (core profile up):
+Usage (with the compose profile `core` running):
   python generator/generate_scale.py --transactions 4050000000 --customers 2000000 --merchants 20000 --workers 5
   python generator/generate_scale.py --transactions 3000000000 --days 2 --no-upload      # measure speed, bytes per row
   python generator/generate_scale.py --transactions 4050000000 --every 51 --workers 3   # 20-day slice (scale_dedup)
@@ -46,7 +47,8 @@ def scaled_config(path: Path, transactions: int, customers: int, merchants: int)
 
 
 def dims(cfg: dict) -> dict:
-    """Customers, versions, cards and merchants exactly as generate.main builds them (same random stream)."""
+    """Customers, versions, cards and merchants as generate.main builds them (same random stream). Only the
+    customer ids in `homes` and `cards` change: they become integer codes."""
     rng = np.random.default_rng(cfg["seed"])
     mapping = pd.read_csv(g.MAPPING_CSV)
     p_units, backmap = g.unit_probs(cfg, mapping, rng), g.back_map_table(cfg, mapping)
@@ -86,7 +88,7 @@ def work(task: tuple) -> tuple[int, int]:
     local = TMP / f"{os.getpid()}-{export_date}-{chunk}.parquet"
     g.write(df, local)
     size = local.stat().st_size
-    if W["s3"]:
+    if W["s3"]:   # main() builds the same key for --skip-existing: change both together
         W["s3"].upload_file(str(local), BUCKET, f"{PREFIX}/transactions/export_date={export_date}/part-{chunk:03d}.parquet")
     local.unlink()
     return len(df), size
@@ -113,6 +115,7 @@ def main(args: argparse.Namespace) -> None:
                           aws_access_key_id=env["S3_ACCESS_KEY"], aws_secret_access_key=env["S3_SECRET_KEY"])
         pages = s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET, Prefix=f"{PREFIX}/transactions/")
         done = {o["Key"] for p in pages for o in p.get("Contents", [])}
+        # must match the key work() uploads to, or every file is written again
         key = lambda t: (f"{PREFIX}/transactions/export_date={(t[1] + pd.Timedelta(days=1)).date()}"
                          f"/part-{t[2]:03d}.parquet")
         tasks = [t for t in tasks if key(t) not in done]

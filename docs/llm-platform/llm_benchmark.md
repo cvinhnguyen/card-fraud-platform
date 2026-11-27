@@ -1,9 +1,10 @@
 # LLM model server benchmark
 
-Every agent answer waits for the model, so its speed sets how long a support worker waits and how many conversations
-run at once. The benchmark loads llama.cpp (build b11755) serving Qwen3-8B Q4_K_M on the host's GTX 1070 (8 GB, a
-Pascal GPU, so no vLLM) the way the agents do, keeps the configuration that holds the speed without memory growth, and
-adds speculative decoding with n-grams from the prompt (+46 % decode speed). The agents reach the server through
+Every agent answer waits for the large language model (LLM), so its speed sets how long a support worker waits and how
+many conversations run at once. The benchmark loads llama.cpp (build b11755) the way the agents do, serving Qwen3-8B
+Q4_K_M on the host's GTX 1070, an 8 GB Pascal GPU that vLLM does not support. It keeps the configuration that holds the
+speed without memory growth, and adds speculative decoding with n-grams from the prompt, which raises decode speed by
+46 %. The agents reach the server through
 agentgateway, the llm-d router and the InferencePool `qwen3-8b`, installed by
 [`infra/k8s/llm-platform.sh`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/llm-platform.sh)
 ([llm_platform.md](llm_platform.md)).
@@ -13,7 +14,7 @@ agentgateway, the llm-d router and the InferencePool `qwen3-8b`, installed by
 | Code | [`infra/benchmark/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/benchmark) |
 | Runs on | load generator: Docker container `fraud/inference-perf:0.7.0` on the `kind` network; llama.cpp as a host process (`:8085`) |
 | Reads | speculative decoding run: the eval questions (`agents/eval/dataset.jsonl`) and their bank documents (`generator/knowledge/`) |
-| Writes | `infra/benchmark/results/<run>/` (inference-perf reports, `memory.csv`), `infra/benchmark/results/spec-<name>.json`, `docs/images/llm_benchmark.png` |
+| Writes | `infra/benchmark/results/<run>/` (inference-perf reports, next to the host sampler's `memory.csv`), `infra/benchmark/results/spec-<name>.json`, `docs/images/llm_benchmark.png` |
 | Related | [llm_platform.md](llm_platform.md), [novel_eval_gate.md](novel_eval_gate.md) |
 
 ## Where it fits
@@ -27,7 +28,8 @@ agentgateway, the llm-d router and the InferencePool `qwen3-8b`, installed by
 1. inference-perf replays agent-shaped traffic: three groups with a 1,500-token shared system prompt each, a 100-token
    question and 150 output tokens, at 1, 2 and 4 requests in flight ([Setup](#setup)).
 2. Each run starts on a fresh llama-server and records output tokens per second, time to first token (TTFT), time per
-   output token (TPOT), latency, the prefix-cache share of prompt tokens, and memory every 5 s.
+   output token (TPOT), latency and the prefix-cache share of prompt tokens. A sampler on the host records memory
+   every 5 s ([Setup](#setup)).
 3. Three configurations are compared: the baseline (2 slots), 4 slots on one unified KV (key-value) cache buffer, and
    the baseline with the host prompt cache capped at 1 GiB ([Results](#results),
    [What the numbers say](#what-the-numbers-say)).
@@ -47,8 +49,9 @@ python infra/benchmark/plot.py                    # docs/images/llm_benchmark.pn
 LLM_URL=http://127.0.0.1:8085 LLM_API_KEY=... python infra/benchmark/spec_decoding.py <name>   # -> infra/benchmark/results/spec-<name>.json
 ```
 
-`<name>` names the run; `...` is `LLM_API_KEY` from `infra/.env`. `run.sh` pipes the config into the container, so the
-key never lands on disk, and deletes the config copy inference-perf keeps with its reports
+`<name>` names the run, and `...` is `LLM_API_KEY` from `infra/.env`. `run.sh` pipes the config into the container.
+The key reaches the host only inside the config copy that inference-perf keeps with its reports, and `run.sh` deletes
+that copy right after copying the reports out
 ([`infra/benchmark/run.sh`
 L22-L27](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/benchmark/run.sh#L22-L27)).
 
@@ -63,13 +66,10 @@ The harness is in
 | Workload | [`infra/benchmark/agentic.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/benchmark/agentic.yaml): 3 groups, one per agent, each with its own shared 1,500-token system prompt, then a 100-token question and exactly 150 output tokens (`ignore_eos`) |
 | Where the sizes come from | llama.cpp's counters on real agent traffic: 79 % of prompt tokens were prefix-cache hits, the longest prompt 1.8k tokens |
 | Load | closed loop, 1, 2 and 4 requests in flight (12, 16 and 24 requests), as each agent replica waits for its answer |
-| Memory | every 5 s into `results/<run>/memory.csv` |
+| Memory | a separate sampler on the Windows host, not in the repo, writes one row every 5 s to `results/<run>/memory.csv` (columns `time, free_mb, llama_private_mb, llama_ws_mb, vram_mb`); `run.sh` keeps that file when it replaces a run's reports |
 | Prefix-cache share | llama.cpp's per-request `cached_tokens` ("cached" in inference-perf), which `summarize.py` divides by the prompt tokens ([`infra/benchmark/summarize.py` L13-L14](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/benchmark/summarize.py#L13-L14)) |
 | Server state | a freshly started llama-server per run (empty caches) |
-| Target | straight to llama.cpp, so the numbers are the model server's |
-
-The llm-d router has no choice with a single endpoint: its prefix-aware and load-aware routing pay off only with two
-or more model servers (llm-d's own report compares 8 vLLM servers), so here it adds one hop and no speed.
+| Target | straight to llama.cpp, so the numbers are the model server's ([Limits](#limits)) |
 
 The workload part of the config
 ([`infra/benchmark/agentic.yaml`
@@ -128,14 +128,14 @@ The three runs: output tokens/s and median TTFT per requests in flight, and llam
   slot and only TTFT grows (7.3 s). The peak is about 0.3 requests/s (18 agent LLM calls a minute) for this call shape.
 - Prefix caching keeps TTFT low: each agent's first call pays for its 1,600-token prompt (TTFT p90 3.4 s, prefill
   about 480 tokens/s), then 94-95 % of prompt tokens come from the cache and TTFT is 0.4-0.7 s.
-- 4 slots is slower (e2): at four in flight, 45 to 36 tokens/s and cache share 95 % to 78 %. In the server log,
-  llama.cpp picked a slot already holding the request's prefix 12 times out of 52 (24 out of 52 with two slots), so the
-  others re-read their 1,500-token prompt; and a batch of 4 on this Pascal GPU raises TPOT from 41 to 68 ms. Kept at 2
-  slots.
+- 4 slots is slower (e2). At four in flight, output drops from 45 to 36 tokens/s and the cache share from 95 % to 78 %.
+  One cause is cache misses. In the server log, llama.cpp picked a slot already holding the request's prefix 12 times
+  out of 52 (24 out of 52 with two slots), so the other requests re-read their 1,500-token prompt. The other cause is
+  the batch size: a batch of 4 on this Pascal GPU raises TPOT from 41 to 68 ms. The platform stays at 2 slots.
 - The host prompt cache grows until it hits 8 GiB (e1). On slot reuse, llama.cpp saves the old prompt's KV state to RAM
-  (`--cache-ram`, default 8,192 MiB), which lets two slots serve three agents from cache, but resident memory grew about
-  0.5 GB a minute (0.75 to 2.5 GB in four minutes) toward 8 GiB, on a 16 GB machine that also runs the 8 GB Docker VM.
-  The three prefixes need only about 3 x 1,600 tokens x 78 KB (q8_0 KV of Qwen3-8B) = 0.4 GB.
+  (`--cache-ram`, default 8,192 MiB), so two slots can serve three agents from cache. But resident memory grew about
+  0.5 GB a minute (0.75 to 2.5 GB in four minutes) toward 8 GiB, and the machine has 16 GB and also runs the 8 GB
+  Docker VM. The three prefixes need only about 3 x 1,600 tokens x 78 KB (q8_0 KV of Qwen3-8B) = 0.4 GB.
 - Kept: `-cram 1024` (e3): same throughput (44.6 / 44.2 tokens/s), TTFT and 94-95 % cache share as e1, with memory
   level at about 1.5 GB, now in the platform's start command
   ([llm_platform.md](llm_platform.md#start-the-model-servers)).
@@ -147,12 +147,12 @@ tokens in the prompt and proposes what followed them; the model checks the draft
 token saves a decode step, with no draft model and no extra VRAM.
 
 [`infra/benchmark/spec_decoding.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/benchmark/spec_decoding.py)
-sends the 20 eval questions with their document straight to llama.cpp, in 2 seeded passes at temperature 0.8 like the
-agents, reads llama.cpp's `timings` (tokens drafted / accepted, decode tokens/s), and scores with the eval gate's
-`correct`, imported from [`agents/eval/run_eval.py`
-L51](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/agents/eval/run_eval.py#L51)
-in [`infra/benchmark/spec_decoding.py`
-L18](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/benchmark/spec_decoding.py#L18).
+sends the 20 eval questions with their document straight to llama.cpp. It runs 2 seeded passes at temperature 0.8, like
+the agents. From each answer it reads llama.cpp's `timings`: tokens drafted and accepted, and decode tokens/s. It
+scores the answers with the eval gate's `correct`, which [`infra/benchmark/spec_decoding.py`
+L18](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/benchmark/spec_decoding.py#L18)
+imports from [`agents/eval/run_eval.py`
+L51](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/agents/eval/run_eval.py#L51).
 The measuring loop ([`infra/benchmark/spec_decoding.py`
 L41-L48](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/benchmark/spec_decoding.py#L41-L48)):
 
@@ -195,3 +195,9 @@ second model server in the InferencePool, where the llm-d router also starts to 
   `api_key` as a bearer token, and `ignore_eos` works on llama.cpp, so every answer is exactly 150 tokens
   ([`infra/benchmark/agentic.yaml`
   L9-L14](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/benchmark/agentic.yaml#L9-L14)).
+
+## Limits
+
+- The runs cover one model server. With a single endpoint the llm-d router has no choice to make. Its prefix-aware and
+  load-aware routing pay off only with two or more model servers (llm-d's own report compares 8 vLLM servers), so here
+  it adds one hop and no speed.

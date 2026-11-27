@@ -1,10 +1,10 @@
 # A/B testing (agents and LLM versions)
 
-An A/B test gives a new model config or LLM version a share of live traffic next to the current one, so a worse model
-cannot spoil every conversation. Two tests ran at agentgateway, on the risk agent's model config and on the LLM behind
-route `llm` (B: Qwen3.8-27B on Groq); a Grafana dashboard and an evaluation run compared the sides, and both kept A.
-The fraud model's A/B test, a challenger model in the Scoring API, is a separate test
-([serving.md](../ml-platform/serving.md#ab-test-of-the-fraud-model)).
+An A/B test gives a new model config or large language model (LLM) version a share of live traffic next to the current
+one, so a worse model cannot spoil every conversation. Two tests ran at agentgateway, one on the risk agent's model
+config and one on the LLM behind route `llm`, whose version B was Qwen3.8-27B on Groq's hosted model API. A Grafana
+dashboard and an evaluation run compared the sides, and both tests kept A. The fraud model's A/B test, a challenger
+model in the Scoring API, is a separate test ([serving.md](../ml-platform/serving.md#ab-test-of-the-fraud-model)).
 
 | | |
 |---|---|
@@ -45,9 +45,14 @@ flowchart LR
 
 ## Run it
 
-`A2A_KEY` is the coordinator's key for the sub-agents (`A2A_KEY_COORDINATOR` in `infra/.env`, also used by the Jenkins
-eval stage); `AGW_KEY` is the agents' gateway key (`AGW_API_KEY`). `--mode agent` asks the risk agent over A2A,
-`--mode llm` asks route `/v1`, `--variant a|b` pins a side:
+The evaluation reads two keys from `infra/.env`:
+
+| Variable | What it is | Line in `infra/.env` |
+|---|---|---|
+| `A2A_KEY` | the coordinator's key for the sub-agents, also used by the Jenkins eval stage | `A2A_KEY_COORDINATOR` |
+| `AGW_KEY` | the agents' key for the gateway | `AGW_API_KEY` |
+
+`--mode agent` asks the risk agent over A2A, and `--mode llm` asks route `/v1`. `--variant a|b` pins a side:
 
 ```bash
 export A2A_KEY=$(grep '^A2A_KEY_COORDINATOR=' infra/.env | cut -d= -f2-) AGW_KEY=$(grep '^AGW_API_KEY=' infra/.env | cut -d= -f2-)
@@ -122,9 +127,10 @@ Configured in
 | A | the platform's model, Qwen3-8B Q4_K_M on llama.cpp | the llm-d InferencePool ([agentgateway.yaml L18-L31](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/agentgateway.yaml#L18-L31)) |
 | B | Qwen3.8-27B on Groq | an OpenAI-compatible `AgentgatewayBackend` with the key `llm-groq` from Vault ([agentgateway.yaml L36-L57](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/agentgateway.yaml#L36-L57)) |
 
-The route sent 80 % of model calls to A and 20 % to B until the canary stopped ([Decisions](#decisions)). The B backend
-rewrites model `qwen3-8b` and sets its own User-Agent ([Gotchas](#gotchas)); header `x-llm-variant: a|b` pins a side.
-The rules now
+The route sent 80 % of model calls to A and 20 % to B. That 20 % was a canary, a small share of live traffic that tries
+the new version first, and it has stopped ([Decisions](#decisions)). Callers keep sending model `qwen3-8b`, and the B
+backend replaces it with `qwen/qwen3.8-27b` for Groq. The route's refs to B set their own User-Agent
+([Gotchas](#gotchas)), and header `x-llm-variant: a|b` pins a side. The route's rules today
 ([agentgateway.yaml L70-L84](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/agentgateway.yaml#L70-L84)):
 
 ```yaml
@@ -145,10 +151,10 @@ The rules now
       timeouts: {request: 300s}
 ```
 
-The route's policy (API key, rate limits, masking of personal data (PII),
-[agentgateway.yaml L86-L123](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/agentgateway.yaml#L86-L123))
-covers both versions: a phone number reaches Groq as `<masked>` ("Repeat exactly: my phone is 0912345678" came back as
-"my phone is <masked>"). The
+The route's policy in
+[agentgateway.yaml L86-L123](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/agentgateway.yaml#L86-L123)
+covers both versions: it checks the API key, applies rate limits and masks personal data (PII). A phone number reaches
+Groq as `<masked>`. The prompt "Repeat exactly: my phone is 0912345678" came back as "my phone is <masked>". The
 metrics (labels `backend` and `gen_ai_response_model`) give calls, round trip p50, error share, and input and output
 tokens per call.
 
@@ -202,9 +208,9 @@ of the LLM calls per side on the dashboard.
 | LLM version | stop the canary; A at 100 % | B was as accurate on the document questions and about 4x faster, but failed on live agent traffic |
 
 Both B variants stay reachable by header for evaluations; deleting the `abTests` entry removes `risk-agent-b` at the
-next deploy. The evaluation also showed where both agent sides fail: they answer "the policy could not be checked" in
-2 s without calling `search_policy`, or after hits without the fee table row. The prompt causes that, and the eval gate
-now measures it ([novel idea: eval gate](novel_eval_gate.md)).
+next deploy. The evaluation also showed where both agent sides fail. They answer "the policy could not be checked" in
+2 s without calling `search_policy`, or after a search whose hits do not include the fee table row. The prompt causes
+that, and the eval gate now measures it ([novel_eval_gate.md](novel_eval_gate.md)).
 
 The LLM canary failed the coordinator pipeline's smoke test (Jenkins `card-support-coordinator` #18, `failed`): its
 last model call landed on B, and Groq answered `429 ... output tokens per minute (OTPM): Limit 1000, Requested 1619`.
@@ -212,11 +218,15 @@ Agents send no `max_tokens`, and the free tier's 1,000 output tokens a minute pe
 answers; the dashboard's "LLM error share" shows B failing and A not. The default rule is now 100 / 0, and
 `x-llm-variant: b` gets a gateway default of `max_tokens: 512`
 ([agentgateway.yaml L54-L57](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/agentgateway.yaml#L54-L57)).
-Since B only had a share of traffic, stopping it was a weight change. Resuming needs a paid Groq tier and a decision on
-sending (masked) customer text outside the bank.
+Since B only had a share of traffic, stopping it was a weight change.
 
 ## Gotchas
 
 - Groq's edge (Cloudflare) refuses calls with error 1010, because it rejects Python's default User-Agent. The gateway
   sets `User-Agent: agentgateway` (the `RequestHeaderModifier` filter on the `qwen3-8-27b-groq` backend refs in route
   `llm`).
+
+## Limits
+
+- The LLM canary can resume only on a paid Groq tier, and only after a decision on sending masked customer text outside
+  the bank.

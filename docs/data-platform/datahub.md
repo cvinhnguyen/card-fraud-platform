@@ -15,8 +15,8 @@ table it came from, which job wrote that table from which sources, and whether t
 
 ## Where it fits
 
-- One of the shared services under the three layers of the
-  [overview](../architecture.md#what-starts-the-pipelines-and-the-shared-services).
+- One of the shared services under the three layers
+  ([architecture.md, shared services](../architecture.md#what-starts-the-pipelines-and-the-shared-services)).
 - Fed by the Layer 1 (data platform) pipelines as they run and by Layer 3's RAG data pipeline
   ([rag_pipeline.md](../llm-platform/rag_pipeline.md)).
 - Read by people, through the UI.
@@ -69,10 +69,11 @@ with DAG("datahub_metadata", schedule="@daily", start_date=datetime(2026, 10, 1)
 ## What DataHub holds
 
 GraphQL counts after the DP1 (ingest to bronze), DP2 (bronze to silver and gold) and DP3 (feature pipeline) runs of
-2026-10-12 to 2026-10-15 and one `datahub_metadata` run. Since then DP2, then the single DAG `dp2_bronze_to_gold`,
-became `dp2_bronze_to_silver` and `dp2_silver_to_gold` (one DAG more), and on 2026-10-24 `bronze.raw_transactions`
-moved into lakeFS: DP1 appends each export on the run's branch (`s3a://bronze/dp1_<ds>/raw_transactions`) and merges
-it into `main` after the checks ([novel_lakefs_wap.md](novel_lakefs_wap.md)).
+2026-10-12 to 2026-10-15 and one `datahub_metadata` run. Two changes came later and are not in these counts. DP2
+was one DAG, `dp2_bronze_to_gold`; it is now two, `dp2_bronze_to_silver` and `dp2_silver_to_gold` (one DAG more).
+Since 2026-10-24, `bronze.raw_transactions` is in lakeFS: DP1 appends each export on the run's branch
+(`s3a://bronze/dp1_<ds>/raw_transactions`) and merges it into `main` after the checks
+([novel_lakefs_wap.md](novel_lakefs_wap.md)).
 
 | Entity | Count |
 |---|---:|
@@ -105,12 +106,12 @@ Its direct inputs are `gold.fact_transaction` and `bronze.raw_disputes`:
 
 ![Feature table lineage: built from gold.fact_transaction and bronze.raw_disputes](../images/datahub_lineage_feat.png)
 
-`silver.stg_transactions` sits in the middle (DP2 run of 2026-11-07, when DP2 was still `dp2_bronze_to_gold`). Its
-bronze inputs `raw_customers`, `raw_ref_province_mapping` and `raw_transactions` link through `build_silver`, which
-declares them because OpenLineage reports DP2's MERGE without its source
-([`pipelines/airflow/dags/dp2_bronze_to_silver.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp2_bronze_to_silver.py),
-where `build_silver` now lives; [openlineage.md](openlineage.md#how-it-is-wired)). Downstream are dbt (the fact and
-`dim_date`), the labels and the PySpark comparison job:
+`silver.stg_transactions` sits in the middle. The screenshot is from the DP2 run of 2026-11-07, when DP2 was still
+one DAG, `dp2_bronze_to_gold`. Its bronze inputs `raw_customers`, `raw_ref_province_mapping` and `raw_transactions`
+link through the task `build_silver`. OpenLineage reports DP2's MERGE without its source, so `build_silver` declares
+its inputs ([openlineage.md](openlineage.md#how-it-is-wired)). That task is now in
+[`pipelines/airflow/dags/dp2_bronze_to_silver.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp2_bronze_to_silver.py).
+Downstream are dbt (the fact and `dim_date`), the labels and the PySpark comparison job:
 
 ![silver.stg_transactions lineage: upstream bronze.raw_customers, bronze.raw_ref_province_mapping and bronze.raw_transactions through build_silver and the MERGE job; downstream dbt, gold.dim_date, gold.fact_transaction and gold_pyspark.fact_transaction](../images/datahub_lineage_silver.png)
 
@@ -127,14 +128,15 @@ L39-L43](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602
 [dp1_source_to_bronze.py L54](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp1_source_to_bronze.py#L54),
 [dp1_source_to_bronze.py L59](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp1_source_to_bronze.py#L59);
 [novel_lakefs_wap.md](novel_lakefs_wap.md#how-it-is-wired)). After the DP1 run of 2026-11-07, the repository's
-`bronze/raw_transactions` (S3) sits between the export and the table: `ingest_exports` writes it from
-`core-banking-export/transactions` and `merge_to_main` turns it into `bronze.raw_transactions`, which also keeps its
-pre-lakeFS producer `create_table.bronze_raw_transactions`:
+`bronze/raw_transactions` (S3, 16 columns) sits between the export and the table. `ingest_exports` writes it from
+`core-banking-export/transactions`, and `merge_to_main` turns it into `bronze.raw_transactions`. The old producer
+from before lakeFS, `create_table.bronze_raw_transactions`, also still shows upstream of the table:
 
 ![DataHub lineage of bronze/raw_transactions in the lakeFS repository (16 columns): core-banking-export/transactions, then ingest_exports and its Spark job, then the repository dataset, then the hovered task merge_to_main of dp1_source_to_bronze, then bronze.raw_transactions](../images/datahub_lineage_bronze.png)
 
-Each Airflow DAG is an entity with its documentation, tasks and runs; `dp2_bronze_to_silver` and
-`dp2_silver_to_gold` replace this `dp2_bronze_to_gold` once they have run:
+Each Airflow DAG is an entity with its documentation, tasks and runs. The screenshot shows `dp2_bronze_to_gold`, the
+one DP2 DAG before the split; `dp2_bronze_to_silver` and `dp2_silver_to_gold` show the same way after their first
+run:
 
 ![The Airflow pipeline dp2_bronze_to_gold in DataHub with its DAG doc, before DP2 was split into two DAGs](../images/datahub_airflow_dp2.png)
 
@@ -171,11 +173,12 @@ L129-L146](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e6
 
 ![silver.stg_transactions, Quality summary: 10 passing](../images/datahub_quality_silver.png)
 
-On the Assertions tab the dbt test `fact_transaction_reconciles_with_silver` comes first:
+On the Assertions tab the filters read Passing (10) and External (11), and the dbt test
+`fact_transaction_reconciles_with_silver` comes first:
 
 ![silver.stg_transactions, assertions: Passing (10), External (11), the dbt reconciliation test and the GE checks](../images/datahub_assertions_silver.png)
 
-### A job nobody declared
+### A job Airflow does not run
 
 [`pipelines/spark/build_gold_pyspark.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/build_gold_pyspark.py),
 the hand-written comparison for the dbt gold layer that Airflow never runs, appears with its inputs and outputs after

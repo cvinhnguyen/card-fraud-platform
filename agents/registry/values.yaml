@@ -1,5 +1,5 @@
 # agentregistry 0.4.0 (release agentregistry, namespace agentregistry): the catalog of the bank's agents and MCP
-# servers (governance: what exists, who owns it, which tools it uses). Entries in agents/registry/catalog.yaml.
+# servers (governance: what exists and which tools it uses). Entries in agents/registry/catalog.yaml.
 #   helm upgrade -i agentregistry oci://ghcr.io/agentregistry-dev/agentregistry/charts/agentregistry --version 0.4.0 \
 #     -n agentregistry -f agents/registry/values.yaml --wait
 #   UI + API: kubectl -n agentregistry port-forward svc/agentregistry 12121:12121

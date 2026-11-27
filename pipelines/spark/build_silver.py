@@ -29,7 +29,7 @@ def normalize(df: DataFrame, units: DataFrame, col: str, unit_col: str) -> DataF
     """Add unit_col (one of the 34 units) and rename col to <col>_raw. Fails if a name is not in the mapping."""
     out = (df.join(F.broadcast(units), df[col] == units["name"], "left")
            .withColumnRenamed(col, f"{col}_raw").withColumnRenamed("unit", unit_col).drop("name"))
-    # ponytail: a hard stop on an unmapped place name; the validate stage (Great Expectations) checks the rest
+    # Stop hard on an unmapped place name; the validate stage (Great Expectations) checks the rest.
     unmapped = out.where(F.col(unit_col).isNull()).count()
     assert unmapped == 0, f"{unmapped} rows with a {col} not in ref_province_mapping"
     return out

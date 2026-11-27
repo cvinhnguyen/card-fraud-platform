@@ -24,7 +24,7 @@ helm upgrade --install kserve oci://ghcr.io/kserve/charts/kserve-resources --ver
   --set kserve.controller.deploymentMode=Standard --wait --timeout 10m
 # Knative Eventing, the smallest install that gives a Broker: CRDs + core, in-memory channel, MT channel-based broker.
 # Core first: its webhook validates the channel and broker config maps.
-# ponytail: the in-memory channel loses the events in flight when its dispatcher restarts; a Kafka-backed broker
+# The in-memory channel loses the events in flight when its dispatcher restarts; a Kafka-backed broker
 # (knative-extensions/eventing-kafka-broker) is the upgrade if drift counts must survive restarts.
 ke="https://github.com/knative/eventing/releases/download/$KNATIVE_EVENTING"
 kubectl apply -f "$ke/eventing-crds.yaml"

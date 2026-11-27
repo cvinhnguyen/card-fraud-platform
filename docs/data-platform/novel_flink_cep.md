@@ -1,15 +1,16 @@
 # Novel idea: account takeover patterns with Flink CEP (MATCH_RECOGNIZE)
 
 Layer 1 novel idea. In an account takeover, someone else resets the customer's banking app password, adds a new payee
-and moves money out within minutes: no single event is suspicious, their order is. One Flink job finds three takeover
-patterns in the app's event stream with complex event processing (CEP), Flink SQL's `MATCH_RECOGNIZE`, which orders
-each session's events by event time without the hand-written buffer of `ato_sequence.py` and runs in about 4 s where
-that job takes 14 to 26 minutes on the same 300,000 events. Not covered in the EDAI course: complex event processing
-(row pattern recognition with `MATCH_RECOGNIZE`, the Flink CEP library); the course covered the Flink windows,
-watermarks and keyed state the hand-written job uses.
+and moves money out within minutes; each event looks normal, only their order is suspicious. One Flink job finds three
+takeover patterns in the app's event stream with complex event processing (CEP), written in Flink SQL's
+`MATCH_RECOGNIZE`. It sorts each session by event time without a hand-written buffer and runs in about 4 s on 300,000
+events, where the hand-written `ato_sequence.py` takes 14 to 26 minutes.
 
-Proof: in [the run of 2026-10-24](#the-run-of-2026-10-24-step-by-step), on a held-out window, the patterns find 791
-of 791 `new_device` and 538 of 538 `remote_access` takeovers, the hand-written job 8 and 0
+The EDAI course did not cover complex event processing (row pattern recognition with `MATCH_RECOGNIZE`, the Flink CEP
+library). It covered the Flink windows, watermarks and keyed state that the hand-written job uses.
+
+In [the run of 2026-10-24](#the-run-of-2026-10-24-step-by-step) on a held-out window, the patterns find 791 of 791
+`new_device` and 538 of 538 `remote_access` takeovers, and the hand-written job finds 8 and 0
 ([How the result is judged](#how-the-result-is-judged)).
 
 | | |
@@ -46,8 +47,10 @@ flowchart LR
 
 1. 15% of the app's events reach Kafka after the next event of their session, because the phone uploads in parallel
    ([data_characteristics.md](data_characteristics.md#app_events)).
-2. A Flink SQL table reads the topic with `event_ts` as event time and a 30 s watermark (the app delays an event by
-   20 s at most), so the operator sorts each session by event time with no hand-written buffer or timer.
+2. A Flink SQL table reads the topic with `event_ts` as event time and a 30 s watermark, since the app delays an event
+   by 20 s at most ([ato_cep.py L50](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/flink/ato_cep.py#L50)).
+   The `MATCH_RECOGNIZE` operator sorts each session by event time, so it needs no hand-written buffer or timer
+   ([ato_cep.py L65-L71](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/flink/ato_cep.py#L65-L71)).
 3. Three `MATCH_RECOGNIZE` patterns, `takeover`, `blocked_takeover` and `split_transfers`, run over each session as
    one statement set, so Kafka is read once; every match is one alert ([The three patterns](#the-three-patterns)).
 4. Each alert is one JSON message in `ato_alerts_cep`. The check script compares them with a pandas implementation of
@@ -68,8 +71,8 @@ docker exec flink-jobmanager flink run -py /opt/flink/jobs/ato_cep.py           
 ## Problem
 
 The app's events (`app_events`: login, password reset, add payee, transfer, identity check) show a takeover as a
-sequence in one session. Since Decision 2345/QĐ-NHNN (from 2024-07-01) a face scan is required for a new device, for
-any transfer of 10M VND (Vietnamese dong) or more, and when a day's transfers pass 20M VND
+sequence in one session. Since 2024-07-01, Decision 2345/QĐ-NHNN of the State Bank of Vietnam (NHNN) requires a face
+scan for a new device, for any transfer of 10M VND (Vietnamese dong) or more, and when a day's transfers pass 20M VND
 ([data_characteristics.md](data_characteristics.md#app_events)). Most takeovers now stop at a failed identity check,
 and malware driving the victim's own phone skips the password reset: it adds a payee and splits the money into
 transfers just below 10M.
@@ -77,7 +80,7 @@ transfers just below 10M.
 [`pipelines/flink/ato_sequence.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/flink/ato_sequence.py)
 ([flink_jobs.md](flink_jobs.md#out-of-order-app-events)) codes one sequence (password reset, add payee, transfer) as a
 state machine with its own event-time buffer and timers. On the replays below it flags 10 and 8 takeover sessions out
-of about 1,340, slowly: a Python operator per event.
+of about 1,340. It is slow because every event passes through a Python operator.
 
 ## The three patterns
 
@@ -179,15 +182,15 @@ For every pattern the CEP alerts are exactly the sessions the pandas implementat
 0 extra on both windows, and `takeover` gives the same sessions as the hand-written job. A match in arrival order
 would miss sessions (the hand-written job's arrival-order mode misses 3 in 10,
 [flink_jobs.md](flink_jobs.md#out-of-order-app-events)), while the SQL operator orders by event time without buffer
-code. A new pattern is five lines of SQL against a new state machine.
+code. A new pattern takes five lines of SQL instead of a new state machine.
 
 ### Coverage of the known takeover types, bounded by the data
 
 Finding the takeover types the patterns encode is a coverage check, and the share found is an upper bound. They
 were written on a development window (300,000 events from 2024-09-01) and then frozen. There the first
-`blocked_takeover` (new-device check only) caught 717 of 788 `new_device` takeovers; the 71 it missed had passed the
-new phone's face scan and failed it at the transfer amount, so the rule was widened to both checks, the only
-change. The frozen patterns then ran once on a window 18 months later. The development run:
+`blocked_takeover`, which looked at the new-device check only, caught 717 of 788 `new_device` takeovers. The 71 it
+missed had passed the face scan for the new phone and failed the one for the transfer amount. Widening the rule to
+both checks was the only change. The frozen patterns then ran once on a window 18 months later. The development run:
 
 ![Git Bash: check_ato_cep.py on the development window 2024-09-01: the same exact match per pattern, 788 of 788 and 557 of 557 takeovers](../images/cep_check_dev.png)
 

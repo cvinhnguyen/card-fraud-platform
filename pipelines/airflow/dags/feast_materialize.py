@@ -6,7 +6,7 @@ published the checked feature rows, for the business day carried by that event (
 | `materialize_incremental` | `feast materialize-incremental <day + 1>`: loads into Redis only the rows newer than the last materialization (Feast keeps that watermark in the registry), latest value per card |
 | `check_online` | reads a sample of the cards active on the business day back from Redis through the feature service; fails if their stats are missing or older than the offline rows |
 
-Streaming features do not go through here: push job A writes them to Redis as they arrive.
+Streaming features do not go through here: the push job `push-online` writes them to Redis as they arrive.
 """
 from datetime import datetime
 

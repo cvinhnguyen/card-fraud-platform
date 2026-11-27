@@ -11,36 +11,13 @@ Functional runs checked that the slim images still run the pipelines.
 | Runs on | built by compose: `fraud/spark` and `fraud/hive-metastore` in profile `batch`, `fraud/flink` in `stream`, `fraud/airflow` in `orch` |
 | Related | [flink_jobs.md](../data-platform/flink_jobs.md), [airflow.md](../data-platform/airflow.md), [spark_jobs.md](../data-platform/spark_jobs.md) |
 
-## Sizes
-
-"Before" is what the first Flink and Airflow Dockerfiles built; "after" is the multi-stage Dockerfile in the repo.
-Docker Desktop's containerd store reports a `docker images` size that is neither content nor download size, so the
-table also gives the sum of the layer sizes in `docker history`, which compares between images.
-
-| Image | Layers before | Layers after | Change | `docker images` before -> after |
-|---|---:|---:|---:|---|
-| `fraud/flink:2.2.1` | 1.80 GB | 1.38 GB | -23% | 2.95 -> 2.22 GB |
-| `fraud/airflow:2.10.5` | 5.39 GB | 4.50 GB | -17% (-29% before the jars below were added) | 7.66 -> 6.50 GB (5.19 GB without them) |
-| `fraud/spark:4.1.3` (new; was `apache/spark` + jars downloaded per run) | 1.35 GB | 2.06 GB | +0.71 GB of jars, once | 2.15 -> 3.46 GB |
-
-The new Airflow image copies Spark from `fraud/spark`, so it carries about 0.65 GB of lakehouse jars the old one
-downloaded at run time. Without them it is about 3.85 GB of layers (4.50 minus the jars), hence the -29%.
-
-The screenshot of 2026-10-21 matches the table for Flink and Spark. Airflow shows 7.58 GB because layers came later:
-a Layer 2 Feast venv (Feast, MLflow, XGBoost, scikit-learn, kfp, deltalake,
-[`infra/airflow/Dockerfile` L23-L27](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/airflow/Dockerfile#L23-L27))
-and the Layer 3 Docker provider for the RAG DAG ([`infra/airflow/Dockerfile` L56-L58](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/airflow/Dockerfile#L56-L58)).
-The Flink `docker history` shows what the build adds to the base image: the venv from the build stage (434 MB), the
-apt layer and the Kafka connector jar.
-
-![Git Bash: docker images lists fraud/airflow 7.58GB, fraud/spark 3.46GB, fraud/flink 2.22GB and fraud/hive-metastore 1.55GB; docker history of fraud/flink:2.2.1 shows the 434MB venv copy, the 37.6MB apt layer and the 10.7MB Kafka connector](../images/docker_images_sizes.png)
-
 ## Where it fits
 
 - Layer 1 (data platform, [architecture.md](../architecture.md#layer-1-the-data-platform-top-band)) compose profiles
   run them: Spark for batch ([spark_jobs.md](../data-platform/spark_jobs.md)), Flink for streaming
   ([flink_jobs.md](../data-platform/flink_jobs.md)), Airflow ([airflow.md](../data-platform/airflow.md)), Hive Metastore.
-- Every other Layer 1 container runs an official image as it is; Layer 2 is out of scope ([Limits](#limits)).
+- Every other Layer 1 container runs an official image as it is; the Layer 2 and Layer 3 images are out of scope
+  ([Limits](#limits)).
 - A smaller image pulls and starts faster and takes less of the Docker VM's disk.
 
 ## How it works
@@ -62,6 +39,30 @@ docker images --format "table {{.Repository}}:{{.Tag}}\t{{.Size}}\t{{.CreatedSin
 docker history fraud/flink:2.2.1 --format "table {{.Size}}\t{{.CreatedBy}}" | cut -c1-140 | head -16
 ```
 
+## Sizes
+
+"Before" is what the first Flink and Airflow Dockerfiles built; "after" is the multi-stage Dockerfile in the repo.
+Docker Desktop's containerd store reports a `docker images` size that is neither content nor download size, so the
+table also gives the sum of the layer sizes in `docker history`, which you can compare across images.
+
+| Image | Layers before | Layers after | Change | `docker images` before -> after |
+|---|---:|---:|---:|---|
+| `fraud/flink:2.2.1` | 1.80 GB | 1.38 GB | -23% | 2.95 -> 2.22 GB |
+| `fraud/airflow:2.10.5` | 5.39 GB | 4.50 GB | -17% (-29% before the jars below were added) | 7.66 -> 6.50 GB (5.19 GB without them) |
+| `fraud/spark:4.1.3` (new; was `apache/spark` + jars downloaded per run) | 1.35 GB | 2.06 GB | +0.71 GB of jars, once | 2.15 -> 3.46 GB |
+
+The new Airflow image copies Spark from `fraud/spark`, so it carries about 0.65 GB of lakehouse jars the old one
+downloaded at run time. Without them it is about 3.85 GB of layers (4.50 minus the jars), hence the -29%.
+
+The screenshot of 2026-10-21 matches the table for Flink and Spark. Airflow shows 7.58 GB because of later additions:
+a Layer 2 Feast venv (Feast, MLflow, XGBoost, scikit-learn, kfp, deltalake,
+[`infra/airflow/Dockerfile` L23-L27](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/airflow/Dockerfile#L23-L27))
+and the Layer 3 Docker provider for the RAG (retrieval-augmented generation) DAG ([`infra/airflow/Dockerfile` L56-L58](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/airflow/Dockerfile#L56-L58)).
+The screenshot also lists `fraud/hive-metastore` at 1.55 GB. The Flink `docker history` shows what the build adds to
+the base image: the venv from the build stage (434 MB), the apt layer (37.6 MB) and the Kafka connector jar (10.7 MB).
+
+![Git Bash: docker images lists fraud/airflow 7.58GB, fraud/spark 3.46GB, fraud/flink 2.22GB and fraud/hive-metastore 1.55GB; docker history of fraud/flink:2.2.1 shows the 434MB venv copy, the 37.6MB apt layer and the 10.7MB Kafka connector](../images/docker_images_sizes.png)
+
 ## The four images
 
 | Image | Built from | Why it exists |
@@ -69,7 +70,7 @@ docker history fraud/flink:2.2.1 --format "table {{.Size}}\t{{.CreatedBy}}" | cu
 | `fraud/spark:4.1.3` | `apache/spark:4.1.3-scala2.13-java17-python3-ubuntu` | Spark with the lakehouse jars baked in (Delta, S3A, Postgres JDBC, OpenLineage); added for the 100 GB run ([scale_100g.md](scale_100g.md)) |
 | `fraud/flink:2.2.1` | `flink:2.2.1-scala_2.12-java17` | PyFlink 2.2.1 + Kafka connector for the `stream` profile |
 | `fraud/airflow:2.10.5` | `apache/airflow:2.10.5-python3.10` | Spark client (Java runtime (JRE) + Spark 4.1.3), Great Expectations (GE), dbt, DataHub plugin and CLI |
-| `fraud/hive-metastore:3.1.3` | `apache/hive:3.1.3` | Postgres driver 42.7.14 (the bundled 9.4 driver predates SCRAM auth, the Postgres 16 default) + S3A jars ([`infra/hive/Dockerfile` L5-L9](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/hive/Dockerfile#L5-L9)); 3 small layers, nothing to trim |
+| `fraud/hive-metastore:3.1.3` | `apache/hive:3.1.3` | Postgres driver 42.7.14 (the bundled 9.4 driver predates SCRAM password authentication, the Postgres 16 default) + S3A jars ([`infra/hive/Dockerfile` L5-L9](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/hive/Dockerfile#L5-L9)); 3 small layers, nothing to trim |
 
 ## What made the images big
 
@@ -144,9 +145,11 @@ builds the venvs in a `venvs` stage and copies only what a Spark client needs:
 | Layer | Before | After | How |
 |---|---:|---:|---|
 | JRE + Spark | 282 + 518 MB | 282 + 484 MB | copy `bin/`, `jars/`, `python/lib` only (no `examples/`, `R/`, `data/`, `tests/`) |
-| Spark provider | 367 MB | (in a 34 MB layer) | `--no-deps`: its `pyspark` dependency (342 MB) is never imported by `SparkSubmitOperator`; the provider shares one pip layer with the DataHub listener and `delta-spark` (35.2 MB in `docker history` on 2026-11-13, since the Docker provider joined it) ([`infra/airflow/Dockerfile` L53-L60](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/airflow/Dockerfile#L53-L60)) |
+| Spark provider | 367 MB | (in a 34 MB layer) | `--no-deps`: `SparkSubmitOperator` never imports its `pyspark` dependency (342 MB). The provider shares one pip layer with the DataHub listener and `delta-spark` ([`infra/airflow/Dockerfile` L53-L60](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/airflow/Dockerfile#L53-L60)). |
 | DataHub CLI venv | 1.71 GB | (in the 1.29 GB below) | no `delta-lake` extra (it brought `deltalake` 135 MB and a second `pyspark` 343 MB) ([`infra/airflow/Dockerfile` L19-L22](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/airflow/Dockerfile#L19-L22)) |
 | GE + dbt + DataHub venvs | 2.46 GB together | 1.29 GB | built in the `venvs` stage, copied without `__pycache__`, `tests` and pip |
+
+The Docker provider joined the shared pip layer later; `docker history` showed that layer at 35.2 MB on 2026-11-13.
 
 The final stage ([`infra/airflow/Dockerfile` L36-L50](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/airflow/Dockerfile#L36-L50)):
 
@@ -172,18 +175,18 @@ COPY --from=venvs --chown=airflow:0 /opt/venvs /opt/venvs
 
 Before, Spark containers ran the stock `apache/spark` image with `spark.jars.packages` in `spark-defaults.conf`.
 Each `spark-submit` resolved Delta, hadoop-aws (with the 600 MB AWS SDK bundle), the Postgres driver and OpenLineage
-through Ivy, and the worker copied them into each application's work directory: 94 GB after a day of Airflow runs,
-which filled the disk ([airflow.md](../data-platform/airflow.md#gotchas)).
+through Ivy, the tool Spark uses to download jars. The worker then copied them into each application's work
+directory: 94 GB after a day of Airflow runs, which filled the disk ([airflow.md](../data-platform/airflow.md#gotchas)).
 
 Now a build stage of [`infra/spark/Dockerfile` L6-L21](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/spark/Dockerfile#L6-L21)
-resolves the packages once and copies into `/opt/spark/jars` only the 13 jars Spark does not ship, plus the
-`delta-spark` Python module. Copying the whole Ivy directory would add an older jackson that breaks Spark. The image
-is 0.71 GB of layers (1.3 GB in `docker images`) bigger than `apache/spark`, paid once instead of 600 MB per
-application. As a result:
+resolves the packages once and copies into `/opt/spark/jars` only the 13 jars Spark does not ship. The final stage
+installs the `delta-spark` Python module with pip. Copying the whole Ivy directory would add an older jackson that
+breaks Spark. The image is 0.71 GB of layers (1.3 GB in `docker images`) bigger than `apache/spark`, paid once
+instead of 600 MB per application. As a result:
 
 - Nothing downloads at run time; `spark.jars.packages` / `spark.jars.ivy` are gone from `spark-defaults.conf`.
-- The Thrift Server lost its 13-jar `extraClassPath` workaround, one of whose paths Git Bash path conversion had
-  mangled since the Thrift Server was first set up.
+- The Thrift Server lost its 13-jar `extraClassPath` workaround. Git Bash path conversion had broken one of those
+  paths since the Thrift Server was first set up.
 - The worker cleans up finished applications' directories (`SPARK_WORKER_OPTS`,
   [`infra/docker-compose.yaml` L251-L254](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/docker-compose.yaml#L251-L254)).
 
@@ -192,7 +195,8 @@ application. As a result:
 Both slim images pass a functional run. Import checks alone were not enough: the first slim Airflow image passed them
 and still broke dbt ([Gotchas](#gotchas)).
 
-- A PyFlink job in the new Flink image (Python UDF through the venv and the linked `pyflink/lib`) returned `[2, 4, 6]`.
+- A PyFlink job in the new Flink image ran a Python user-defined function through the venv and the linked
+  `pyflink/lib`, and returned `[2, 4, 6]`.
 - The Airflow image imports GE 0.18.19, dbt-core 1.11.16 + dbt-spark 1.11.0, the DataHub CLI 1.5.0.17, the Spark
   provider and the DataHub listener; `spark-submit --version` reports 4.1.3.
 
@@ -223,5 +227,5 @@ manylinux wheels of pyarrow, numpy and grpc.
 
 ## Limits
 
-- The Layer 2 images (`infra/ml`, `infra/mlflow`, `ml/Dockerfile`, `services/*/Dockerfile`) came later and are not
-  part of this comparison.
+- The Layer 2 and Layer 3 images came later and are not part of this comparison: `infra/ml`, `infra/mlflow`,
+  `ml/Dockerfile`, `services/*/Dockerfile`, `agents/eval`, `infra/jenkins`, `infra/ansible` and `infra/benchmark`.

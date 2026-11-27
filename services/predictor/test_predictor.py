@@ -18,7 +18,7 @@ def model() -> FraudModel:
 
 def test_predicts_a_probability_per_instance(model):
     names = model.booster.feature_names
-    row = {n: 1.0 for n in names}
+    row = {n: float(i) for i, n in enumerate(names)}   # a different value per feature, so the order matters
     out = model.predict({"instances": [row, {}, dict(reversed(list(row.items())))]})
     p = out["predictions"]
     assert len(p) == 3 and all(0.0 <= s <= 1.0 for s in p)

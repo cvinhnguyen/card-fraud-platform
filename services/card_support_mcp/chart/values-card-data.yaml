@@ -1,4 +1,4 @@
-# Release card-data-mcp: the Web API that pulls data by id from the online feature stores (rubric A16).
+# Release card-data-mcp: the Web API that pulls data by id from the online feature stores.
 # Tools get_card_data (card features, Feast card_fraud on Redis) and get_policy_chunk (chunk by id, Feast
 # card_support_kb on pgvector). Used by card-data-agent; also the public REST API behind NGINX (api.<domain>).
 server: card-data

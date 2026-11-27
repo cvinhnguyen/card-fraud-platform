@@ -1,7 +1,8 @@
-// CI/CD of the three card support MCP servers (card-data, fraud-score, policy-rag: one code base, one image):
-// test -> mutation test -> build + push -> sign -> helm --atomic, one release per server -> smoke test, then the data
-// agents' pipeline redeploys the agents that use these tools. Runs when services/card_support_mcp changed (Jenkins
-// polls main), or by hand. Secrets are Jenkins credentials (infra/jenkins/casc.yaml), never in this file.
+// CI/CD of the three card support MCP servers card-data, fraud-score and policy-rag, built from one code base into
+// one image. The stages are test, mutation test, build and push, sign, deploy with helm --atomic (one release per
+// server) and a smoke test. On success the data agents' pipeline redeploys the agents that use these tools.
+// Runs when services/card_support_mcp changed (Jenkins polls main), or by hand. Secrets are Jenkins credentials
+// (infra/jenkins/casc.yaml), never in this file.
 pipeline {
   agent any
   options {
@@ -29,7 +30,8 @@ pipeline {
           }
         }
         stage('Unit tests + coverage gate') {
-          // EP/BVA, hypothesis properties, REST + MCP + adapter tests; pytest.ini fails the stage under 90 % coverage
+          // equivalence partitions and boundary values (EP/BVA), hypothesis property tests, REST, MCP and adapter
+          // tests; pytest.ini fails the stage under 90 % coverage
           steps {
             sh 'docker build --target test -t card-support-mcp:test-$TAG $SVC'
             sh 'docker run --rm card-support-mcp:test-$TAG'
@@ -96,9 +98,10 @@ pipeline {
                 # Web API (card-data) over HTTPS through NGINX (the domain points at 127.0.0.1: reach NGINX on the kind node)
                 node=$(getent hosts fraud-control-plane | awk '{print $1}')
                 api="https://api.$DUCKDNS_DOMAIN"
-                curl -fsS --resolve "api.$DUCKDNS_DOMAIN:443:$node" -u "admin:$EDGE_PW" "$api/healthz"
-                curl -fsS --resolve "api.$DUCKDNS_DOMAIN:443:$node" -u "admin:$EDGE_PW" "$api/v1/cards/card_00006087" \
-                  | jq -e '.found == true' >/dev/null
+                # the password goes to curl on stdin (printf is a shell builtin), never on a command line
+                edge() { printf 'user = "admin:%s"\n' "$EDGE_PW" | curl -fsS -K - --resolve "api.$DUCKDNS_DOMAIN:443:$node" "$@"; }
+                edge "$api/healthz"
+                edge "$api/v1/cards/card_00006087" | jq -e '.found == true' >/dev/null
                 echo "Web API: card data OK over HTTPS"
                 # each server's tool server in kagent accepts the new release (tools/list through the gateway)
                 kubectl -n kagent annotate remotemcpserver -l app.kubernetes.io/managed-by=Helm reconcile="$(date +%s)" --overwrite >/dev/null || true

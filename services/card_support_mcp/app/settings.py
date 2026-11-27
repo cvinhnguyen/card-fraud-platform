@@ -1,4 +1,4 @@
-"""Configuration from the environment (Helm values / compose). Secrets (store passwords, model key) come from a
+"""Configuration from the environment (Helm values). Secrets (store passwords, model key) come from a
 Kubernetes Secret as environment variables; the Feast repos read theirs as ${...} in feature_store.yaml."""
 from typing import Literal
 

@@ -1,10 +1,14 @@
-// CI/CD of the Drift Detection API (compose service drift-api): unit tests + coverage gate -> mutation test -> build +
-// push ghcr.io/cvinhnguyen/fraud-drift-api:<commit> -> recreate the compose service on it -> smoke test (/readyz, and
-// /v1/drift reports the model version of its reference profile). A failure after the recreate puts back the image the
-// container ran before. Runs when services/drift_api changed (Jenkins polls main), or by hand.
-// The reference profile is a host file (services/predictor/model/reference_profile.json, written by fetch_model.py or
-// the predictor pipeline). Compose here runs in Jenkins' workspace, so the recreate passes the host path the running
-// container mounts (DRIFT_REFERENCE): drift-api must have been started once by hand.
+// CI/CD of the Drift Detection API (compose service drift-api). The stages:
+//   1. unit tests with a coverage gate
+//   2. mutation test
+//   3. build and push ghcr.io/cvinhnguyen/fraud-drift-api:<commit>
+//   4. recreate the compose service on the new image
+//   5. smoke test: /readyz, and /v1/drift reports the model version of its reference profile
+// A failure after the recreate puts back the image the container ran before.
+// Jenkins polls main and runs this when services/drift_api changes; it can also run by hand.
+// The reference profile is a host file, services/predictor/model/reference_profile.json, written by fetch_model.py or
+// the predictor pipeline. Compose runs here from Jenkins' workspace, so the recreate passes the host path that the
+// running container mounts (DRIFT_REFERENCE). Start drift-api once by hand before the first build.
 pipeline {
   agent any
   options {

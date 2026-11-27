@@ -1,4 +1,4 @@
-"""Property-based tests (hypothesis): invariants that must hold for every input, not just the chosen examples.
+"""Property-based tests: hypothesis generates many inputs and checks each invariant below on all of them.
 
   idempotency   scoring the same authorization again gives the same response (no hidden state)
   monotonicity  a higher score never gets a milder decision

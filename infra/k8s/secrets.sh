@@ -1,7 +1,8 @@
 #!/bin/sh
-# Every Kubernetes secret of the platform comes from HashiCorp Vault (KV v2 at secret/card-fraud/<namespace>/<name>):
-# this script writes the values from infra/.env into Vault (as JSON on stdin: never printed, never a command-line
-# argument) and one ExternalSecret per secret, which the External Secrets Operator turns into the Kubernetes Secret.
+# The Kubernetes secrets listed below come from HashiCorp Vault, KV v2 at secret/card-fraud/<namespace>/<name>.
+# This script writes their values from infra/.env into Vault, as JSON on stdin (never printed, never a command-line
+# argument). It also applies one ExternalSecret per secret, which the External Secrets Operator turns into the
+# Kubernetes Secret.
 # Needs infra/k8s/vault.sh once. Only namespaces that exist get their secrets; re-run after adding a namespace.
 #   kubeflow             s3-credentials (SeaweedFS keys), feast-credentials (registry + Redis passwords)
 #   agentgateway-system  llm-upstream (llama.cpp key: model server pods -> llama.cpp), llm-groq (Groq API key: LLM
@@ -14,8 +15,12 @@
 #   agentregistry        agentregistry-db (catalog database URL on ml-db)
 #   kagent, agentregistry, monitoring, card-support   edge-basic-auth (htpasswd of NGINX user admin)
 #   nginx-ingress        wildcard-tls (Let's Encrypt *.<DUCKDNS_DOMAIN>, once tls.sh has obtained it)
-# Not a secret, applied directly: agentgateway-api-keys, the SHA-256 of the gateway clients' keys (user_id = agents
-# (LLM), card-data-agent / risk-agent (MCP tools), coordinator (A2A to the sub-agents), support-app (A2A clients)).
+# Not a secret, applied directly: the ConfigMap agentgateway-api-keys, the SHA-256 of each gateway client's key,
+# by user_id:
+#   agents                        LLM calls
+#   card-data-agent, risk-agent   MCP tool calls
+#   coordinator                   A2A calls to the sub-agents
+#   support-app                   A2A clients of the coordinator
 set -e
 cd "$(dirname "$0")/../.."
 val() { grep "^$1=" infra/.env | cut -d= -f2-; }

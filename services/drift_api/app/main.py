@@ -1,15 +1,17 @@
 """Drift Detection API.
 
-  POST /v1/inference-events  CloudEvents of the KServe payload logger (InferenceService card-fraud -> Knative Broker
-                             -> Trigger drift-detector, infra/k8s/kserve-card-fraud.yaml) -> live histograms
+  POST /v1/inference-events  adds one CloudEvent of the KServe payload logger to the live histograms
   GET  /v1/drift             PSI of every feature and of the score over the last WINDOW_MINUTES vs the training profile
   /metrics                   drift_psi{input=...} gauges (refreshed on every /v1/drift; only inputs with enough events),
-                             drift_events_total{type=request|response}
+                             drift_live_count, drift_events_total{type=request|response}
   /healthz /readyz           liveness / readiness (Redis answers)
 
-The reference profile (quantile edges + shares of each input on the validation period) is written by the training
-pipeline with the model; services/predictor/fetch_model.py downloads it with the production model and compose
-mounts it, so drift is always measured against the model in production.
+The payload logger of the InferenceService card-fraud sends every request and response to a Knative Broker. The
+Trigger drift-detector delivers them to /v1/inference-events (both in infra/k8s/kserve-card-fraud.yaml).
+
+The reference profile holds, for each input, its quantile edges and the share of validation-period rows in each bin.
+The training pipeline writes it with the model. services/predictor/fetch_model.py downloads it with the production
+model and compose mounts it here, so drift is always measured against the model in production.
 
 Usage: uvicorn app.main:app --host 0.0.0.0 --port 8000
 """

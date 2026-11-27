@@ -7,9 +7,9 @@
              window. Only hot units are salted: in PyFlink every new (key, window) pair costs state + a timer through
              the Python runtime, so salting all 34 units multiplied that cost and the job got slower (--salt-all)
 
-Same result in both modes. Event time is the Kafka timestamp; the watermark waits 31 minutes, longer than the latest
-POS event (30 min), so no window fires before all its events are in and phase 2 never receives a partial count twice
-(allowed_lateness would re-fire phase-1 windows and double count). Reads the 1-partition replay topic
+Same result in both modes. Event time is the Kafka timestamp. The watermark waits 31 minutes, longer than the latest
+POS event (30 min), so no window fires before all its events are in. Phase 2 therefore never receives a partial count
+twice; allowed_lateness would re-fire phase-1 windows and double count. Reads the 1-partition replay topic
 `card_auth_replay` with one source subtask, bounded (--live: unbounded); pipelines/flink/check_hot_key.py loads the
 replay, runs both modes and reads per-subtask records and busy / backpressured time from the Flink REST API.
 
@@ -34,7 +34,9 @@ TOPIC = "card_auth_replay"
 MAPPING = "/opt/flink/ref/province_mapping.csv"
 WINDOW = Time.days(1)
 SALTS = 8
-HOT = {"Ho Chi Minh"}   # 60% of authorizations (docs/data-platform/data_characteristics.md); ponytail: fixed, from daily stats if it moves
+# 60% of authorizations (docs/data-platform/data_characteristics.md). A fixed list: compute it from the daily unit
+# counts if the hot unit changes.
+HOT = {"Ho Chi Minh"}
 PARALLELISM = 4
 AUTH = Types.TUPLE([Types.STRING(), Types.STRING()])                  # auth_id, unit
 PARTIAL = Types.TUPLE([Types.STRING(), Types.LONG(), Types.LONG()])   # unit, window_start, count
@@ -117,7 +119,8 @@ if __name__ == "__main__":
     if mode == "hot":
         windows = auths.key_by(lambda a: a[1], key_type=Types.STRING())
     else:
-        # The salt comes from auth_id, so a retry lands in the same partial count as its original.
+        # The salt is the number in auth_id ("auth_" + 12 hex digits, hence int(a[0][5:], 16)) modulo salts. It comes
+        # from auth_id, so a retry lands in the same partial count as its original.
         windows = auths.key_by(lambda a: f"{a[1]}#{int(a[0][5:], 16) % salts}" if hot is None or a[1] in hot else a[1],
                                key_type=Types.STRING())
     partials = (windows.window(TumblingEventTimeWindows.of(WINDOW)).side_output_late_data(late)

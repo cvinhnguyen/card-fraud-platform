@@ -1,8 +1,9 @@
-// CD of the data agents (card-data-agent, risk-agent): their system prompts come from Langfuse (label production),
-// then helm deploys release card-support-data-agents and an A2A smoke test goes through the gateway the way the
-// coordinator calls them, then an eval gate (a Langfuse experiment on the eval dataset; rollback below the threshold).
-// Runs after the MCP server pipeline, when agents/ changed, by hand, or (checked every 15 min) when a new prompt
-// version was promoted to production in Langfuse. Then the coordinator pipeline runs.
+// Deploy pipeline of the data agents, card-data-agent and risk-agent. Their system prompts come from Langfuse (label
+// production), and helm deploys release card-support-data-agents. An A2A smoke test then calls each agent through
+// the gateway, the way the coordinator does. Last, an eval gate runs a Langfuse experiment on the eval dataset and
+// rolls the release back below the threshold.
+// Runs after the MCP server pipeline, when agents/ changed, by hand, or when a new prompt version was promoted to
+// production in Langfuse (checked every 15 min). After a deploy that passes, the coordinator pipeline runs.
 pipeline {
   agent any
   options {

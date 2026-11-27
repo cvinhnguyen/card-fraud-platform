@@ -139,8 +139,8 @@ spec:
           configMap: {name: support-chat, items: [{key: index.html, path: index.html}]}
 {{- if $.Values.networkPolicy.enabled }}
 ---
-# in: only the NGINX Ingress Controller. out: only DNS and the gateway, so this pod cannot call an agent directly
-# (the agents' own policy in networkpolicy.yaml refuses it too).
+# Only the NGINX Ingress Controller may connect to this pod, and the pod may reach only DNS and the gateway. So it
+# cannot call an agent directly, and the agents' own policy in networkpolicy.yaml refuses it too.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

@@ -1,10 +1,11 @@
-# secrets — never commit
+# secrets: never commit
 .env
 .env.*
 !.env.example
 .secrets/
 infra/conf/seaweedfs/s3.json
 infra/conf/datahub/user.props
+infra/.certs/
 
 # terraform state, ansible inventory (VM IP)
 .terraform/
@@ -40,7 +41,6 @@ logs/
 
 # notebook outputs
 ml/notebooks/models/
-infra/.certs/
 
 # Windows thumbnails / folder settings
 Thumbs.db

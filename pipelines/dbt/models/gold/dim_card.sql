@@ -1,4 +1,5 @@
--- One row per card (type 1: the source keeps no card history). Carries the owner so the fact can reach dim_customer.
+-- One row per card, updated in place: the source keeps no card history. Carries the owner so the fact can reach
+-- dim_customer.
 select
     c.card_id,
     c.account_id,

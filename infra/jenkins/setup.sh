@@ -1,7 +1,7 @@
 #!/bin/sh
 # CI/CD bootstrap (after the cluster scripts): the deploy ServiceAccount (rbac.yaml), its kubeconfig for Jenkins
 # (infra/.secrets/jenkins-kubeconfig, gitignored; the API server by its name on the compose network) and the Jenkins
-# container (compose profile cicd). Idempotent. UI: http://localhost:8095 - user admin, JENKINS_ADMIN_PASSWORD.
+# container (compose profile cicd). Idempotent. UI: http://localhost:8095, user admin, JENKINS_ADMIN_PASSWORD.
 set -e
 cd "$(dirname "$0")/../.."
 kubectl apply -f infra/jenkins/rbac.yaml >/dev/null

@@ -3,8 +3,9 @@
 # InferencePool), and keep the reports in infra/benchmark/results/<name>/.
 #   sh infra/benchmark/run.sh <name> direct|gateway
 # Needs: docker build -t fraud/inference-perf:0.7.0 infra/benchmark, llama.cpp on the host (:8085), the kind cluster.
-# The keys come from infra/.env and only exist inside the container: the config is piped in, never written to the host,
-# and the copy inference-perf keeps with its reports is deleted.
+# The keys come from infra/.env. The config with the key is piped into the container and never written to a host file
+# by this script. The only copy that reaches the host is the config.yaml inference-perf keeps with its reports, and it
+# is deleted right after the reports are copied out.
 set -e
 cd "$(dirname "$0")"
 name=$1
@@ -22,8 +23,9 @@ URL=$url API_KEY=$api_key awk '{gsub(/@BASE_URL@/, ENVIRON["URL"]); gsub(/@API_K
   docker run -i --name "bench-$name" \
   --network kind --add-host host.docker.internal:host-gateway -v inference-perf-hf:/root/.cache/huggingface \
   --entrypoint sh fraud/inference-perf:0.7.0 -c 'cat > /tmp/config.yaml && inference-perf --config_file /tmp/config.yaml'
-rm -rf "results/$name" && mkdir -p results
-docker cp "bench-$name:/bench/reports" "results/$name" >/dev/null
+mkdir -p "results/$name"
+find "results/$name" -type f ! -name memory.csv -delete   # the old reports; memory.csv is sampled on the host, not here
+docker cp "bench-$name:/bench/reports/." "results/$name" >/dev/null
 find "results/$name" -name 'config.yaml' -delete   # holds the API key
 find "results/$name" \( -name 'inference-perf.partial.*' -o -name 'validation.json' \) -delete   # nothing reads them
 echo "reports: infra/benchmark/results/$name"

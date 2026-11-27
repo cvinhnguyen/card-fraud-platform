@@ -1,4 +1,4 @@
-"""The gold star schema written by hand in PySpark, the way the course teaches: the baseline for the dbt gold layer.
+"""The gold star schema written by hand in PySpark, as the baseline for the dbt gold layer.
 
 Builds the same five tables as pipelines/dbt/models/gold (same logic, same columns) into the database `gold_pyspark`, then
 runs the same 22 checks as `dbt build` (unique / not_null / relationships / SCD2 / reconciliation) as assertions.

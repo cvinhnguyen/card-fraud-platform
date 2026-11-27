@@ -1,8 +1,12 @@
-// CI/CD of the Fraud Scoring API (compose service scoring-api): unit tests + coverage gate -> mutation test -> build +
-// push ghcr.io/cvinhnguyen/fraud-scoring-api:<commit> -> recreate the compose service on it -> smoke test (/readyz and
-// one POST /v1/score answered by the model). A failure after the recreate puts back the image the container ran
-// before. Runs when services/scoring_api changed (Jenkins polls main), or by hand. The A/B split (AB_PERCENT) belongs
-// to the predictor pipeline: it is carried over from the running container.
+// CI/CD of the Fraud Scoring API (compose service scoring-api). The stages:
+//   1. unit tests with a coverage gate
+//   2. mutation test
+//   3. build and push ghcr.io/cvinhnguyen/fraud-scoring-api:<commit>
+//   4. recreate the compose service on the new image
+//   5. smoke test: /readyz, and one POST /v1/score that the model answers
+// A failure after the recreate puts back the image the container ran before.
+// Jenkins polls main and runs this when services/scoring_api changes; it can also run by hand.
+// The A/B split (AB_PERCENT) belongs to the predictor pipeline, so this one copies it from the running container.
 pipeline {
   agent any
   options {

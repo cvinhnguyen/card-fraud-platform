@@ -1,9 +1,10 @@
 # Edge routing, HTTPS and secrets
 
-The platform holds card data, so there is one way in: every UI and the public Web API sit behind one NGINX Ingress
-Controller, each on its own host name under a real domain, with HTTPS, a login and a rate limit. Nobody reaches the
-cluster through a port-forward or a NodePort. Every secret lives in HashiCorp Vault, and the External Secrets Operator
-(ESO) copies each into a Kubernetes Secret for the pods that need it, so no password sits in the code.
+The platform holds card data, so people have one way in: every UI and the public Web API sit behind one NGINX
+Ingress Controller. Each has its own host name under a real domain, with HTTPS, a login and a rate limit. Once NGINX is
+up, nobody needs a port-forward, and the NodePorts serve only containers on the compose network (the Scoring API,
+Airflow, Jenkins). Every cluster secret lives in HashiCorp Vault, and the External Secrets Operator (ESO) copies each
+into a Kubernetes Secret for the pods that need it, so no password sits in the code.
 
 | | |
 |---|---|
@@ -34,19 +35,21 @@ flowchart LR
 - The front door of Layer 3 (LLM and agent platform) in the kind cluster, the A1 arrow of the Layer 3 picture
   ([architecture.md](../architecture.md#system-diagram-layer-3)).
 - In front of the UIs (support chat, kagent, agentregistry, Grafana, VictoriaLogs, Jaeger) and the Web API.
-- Vault and External Secrets feed NGINX and the pods the htpasswd file, the certificate and every key or password
+- Vault and External Secrets give NGINX and the pods the htpasswd file, the certificate and every key or password
   ([agents.md](../llm-platform/agents.md), [cicd.md](cicd.md)).
 
 ## How it works
 
 1. NGINX listens on the kind node's ports 80 and 443 (`127.0.0.1` on the PC), with one Ingress per route generated
    from a values file: host, service, login, rate limit ([NGINX Ingress Controller](#nginx-ingress-controller)).
-2. `cvinhnguyen.duckdns.org` points at `127.0.0.1` (`tls.sh` sets it through the DuckDNS API); one Let's Encrypt
-   wildcard certificate, from lego's DNS-01 challenge, covers every host ([Domain and HTTPS](#domain-and-https)).
+2. `cvinhnguyen.duckdns.org` points at `127.0.0.1` (`tls.sh` sets it through the DuckDNS API). One Let's Encrypt
+   wildcard certificate covers every host; lego, a Let's Encrypt client, gets it with the DNS-01 challenge, which
+   proves control of the domain with a DNS record ([Domain and HTTPS](#domain-and-https)).
 3. Every host asks for a login (basic auth with the user `admin`; Grafana uses its own). NGINX allows 20 requests per
    second per client IP, 5 for the Web API and the support chat, and answers 429 above that
    ([Login and rate limit](#login-and-rate-limit)).
-4. The Web API publishes only `/v1`, `/healthz` and the OpenAPI page; the MCP endpoint and `/metrics` stay inside.
+4. The Web API publishes only `/v1`, `/healthz` and the OpenAPI page; the MCP endpoint and `/metrics` stay inside
+   ([NGINX Ingress Controller](#nginx-ingress-controller)).
 5. Every secret is written once into Vault from the gitignored `infra/.env`; External Secrets copies it to the
    namespace that needs it and refreshes it hourly. No value is in git, on a command line or in a log
    ([Secrets](#secrets-hashicorp-vault--external-secrets)).
@@ -67,14 +70,14 @@ sh infra/k8s/secrets.sh   # after a value in infra/.env changes or a namespace i
 F5 NGINX Ingress Controller 5.6.3 (chart 2.7.3) runs on the kind node's ports 80 and 443, which
 [`infra/k8s/kind.yaml`
 L12-L14](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/kind.yaml#L12-L14)
-maps to `127.0.0.1`;
+maps to `127.0.0.1`.
 [`infra/k8s/edge.sh`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/edge.sh)
-installs it and the chart
-[`infra/k8s/edge/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/edge):
-one Ingress per route, generated from
-[`infra/k8s/edge/values.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/edge/values.yaml)
-by
-[`infra/k8s/edge/templates/ingresses.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/edge/templates/ingresses.yaml).
+installs it, then the chart
+[`infra/k8s/edge/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/edge).
+The chart makes one Ingress per route:
+[`infra/k8s/edge/templates/ingresses.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/edge/templates/ingresses.yaml)
+generates them from
+[`infra/k8s/edge/values.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/edge/values.yaml).
 
 | Host | Service | Rubric | Login | Rate limit per client IP |
 |---|---|---|---|---|
@@ -143,32 +146,36 @@ L54-L65](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602
       - {path: /openapi.json, type: Exact}
 ```
 
-The controller and the Ingresses; the last line is KServe's own Istio ingress
-([serving.md](../ml-platform/serving.md)), and the `support-chat` Ingress, the seventh route, came later:
+The screenshot shows the controller and six Ingresses. It predates the `support-chat` Ingress, the seventh route.
+The last line is KServe's own Istio ingress ([serving.md](../ml-platform/serving.md)):
 
 ![Git Bash: the NGINX Ingress Controller pod and service, and the six Ingresses of class nginx with their hosts on ports 80 and 443](../images/edge_ingress.png)
 
 ### Each host in the browser
 
-In Chrome, logged in as `admin` (the support chat has no screenshot yet).
-`https://agents.cvinhnguyen.duckdns.org` (C40, C42); its chat UI is in
-[agents.md](../llm-platform/agents.md#chat-with-the-agents-kagent-ui):
+Each screenshot is from Chrome, logged in as `admin`. The support chat has no screenshot yet.
+
+`https://agents.cvinhnguyen.duckdns.org` (C40, C42) lists the card support agents, each on model qwen3-8b. Its chat
+UI is in [agents.md](../llm-platform/agents.md#chat-with-the-agents-kagent-ui):
 
 ![kagent UI over HTTPS at agents.cvinhnguyen.duckdns.org: the card support agents, each on model qwen3-8b](../images/edge_https_agents.png)
 
-`https://registry.cvinhnguyen.duckdns.org` (C41):
+`https://registry.cvinhnguyen.duckdns.org` (C41) shows the catalog with 3 agents:
 
 ![agentregistry UI over HTTPS at registry.cvinhnguyen.duckdns.org: the catalog with 3 agents (card-data-agent, coordinator, risk-agent)](../images/edge_https_registry.png)
 
-`https://logs.cvinhnguyen.duckdns.org` (C38):
+`https://logs.cvinhnguyen.duckdns.org` (C38) shows 150 log lines of `card-support` and `agentgateway-system` from
+the last 5 minutes:
 
 ![VictoriaLogs UI over HTTPS at logs.cvinhnguyen.duckdns.org: 150 log lines of card-support and agentgateway-system in the last 5 minutes](../images/edge_https_logs.png)
 
-`https://traces.cvinhnguyen.duckdns.org` (C39):
+`https://traces.cvinhnguyen.duckdns.org` (C39) shows 4 coordinator traces through agentgateway-proxy, 4.7 to 19.9 s
+each:
 
 ![Jaeger UI over HTTPS at traces.cvinhnguyen.duckdns.org: 4 coordinator traces through agentgateway-proxy, 4.7 to 19.9 s each](../images/edge_https_traces.png)
 
-`https://grafana.cvinhnguyen.duckdns.org` (C37):
+`https://grafana.cvinhnguyen.duckdns.org` (C37) shows the Card Support - Web API dashboard, with 409 requests and 0
+failures in the range:
 
 ![Grafana over HTTPS at grafana.cvinhnguyen.duckdns.org: the Card Support - Web API dashboard, 409 requests and 0 failures in range](../images/edge_https_grafana.png)
 
@@ -180,9 +187,9 @@ In Chrome, logged in as `admin` (the support chat has no screenshot yet).
 
 The domain `cvinhnguyen.duckdns.org` (DuckDNS, free) has its A record at `127.0.0.1`, since the platform runs on this
 machine; the wildcard certificate `*.cvinhnguyen.duckdns.org` covers every host. The machine is not reachable from
-the internet, so HTTP-01 cannot work:
+the internet, so the HTTP-01 challenge, where Let's Encrypt fetches a file from the host, cannot work.
 [`infra/k8s/tls.sh`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/tls.sh)
-runs lego v5.5.2 in a container with DNS-01 through the DuckDNS API and writes certificate and key into Vault;
+runs lego v5.5.2 in a container with DNS-01 through the DuckDNS API and writes the certificate and key into Vault.
 External Secrets syncs them to `nginx-ingress/wildcard-tls`, NGINX's default TLS secret. Certificates last 90 days:
 re-run `tls.sh` within the last 30 (this one expires on 2027-01-18).
 
@@ -209,9 +216,13 @@ Without a login, Chrome shows its sign-in dialog for NGINX's realm:
 
 ![Chrome's basic-auth dialog on agents.cvinhnguyen.duckdns.org](../images/edge_basic_auth_prompt.png)
 
-From Git Bash (the password comes from the environment): each host without a login, with a wrong password and as
-`admin` (Grafana redirects to its own login); the Web API's paths, with the MCP endpoint and metrics unpublished; and
-the limit of 5 requests per second with a burst of 10, where 40 requests at once get 12 `200` and 28 `429`:
+From Git Bash, with the password taken from the environment:
+
+- Without a login, with a wrong password and as `admin`, the four protected hosts answer 401, 401 and 200. Grafana
+  answers 302, a redirect to its own login.
+- On the Web API, `/v1`, `/healthz` and `/docs` answer 200. The MCP endpoint `/mcp` and `/metrics` are not published
+  and answer 404.
+- The Web API allows 5 requests per second with a burst of 10, so 40 requests at once get 12 `200` and 28 `429`.
 
 ![Git Bash: 401 / 401 / 200 on the four protected hosts and 302 on Grafana; /v1, /healthz and /docs answer 200, /mcp and /metrics are 404; 40 requests at once give 12 x 200 and 28 x 429](../images/edge_auth.png)
 
@@ -229,8 +240,7 @@ installs and connects Vault 2.0.4 (chart 0.34.1) and External Secrets Operator 2
   ServiceAccount and has the read-only policy `card-fraud-read` on `secret/card-fraud/*`
   ([`infra/k8s/vault.sh`
   L30-L34](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/vault.sh#L30-L34)).
-  It holds no Vault token. Vault's own root token (dev mode) is in its Helm release and pod environment
-  ([Limits](#limits)).
+  External Secrets holds no Vault token.
 - [`infra/k8s/secrets.sh`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/secrets.sh)
   writes the values from `infra/.env` into Vault (JSON on stdin to the HTTP API) and one ExternalSecret per secret
   (ClusterSecretStore `vault`, refreshed hourly, so a change in Vault reaches the cluster within the hour).
@@ -281,20 +291,29 @@ Vault's status and the role External Secrets uses; the dev-mode root token stays
 
 ![Git Bash: vault status (2.0.4, unsealed, in-memory dev mode) and the Kubernetes auth role external-secrets bound to the operator's ServiceAccount with the read-only policy card-fraud-read](../images/vault_config.png)
 
-The secret names in Vault (`vault kv list` never prints values) and their ExternalSecrets: 16 secrets in 7
-namespaces, all `SecretSynced`. Since this screenshot (before the MCP split of 2026-10-24), `card-data-mcp` and
-`policy-rag-mcp` each have a Secret in place of `card-support-mcp`'s and the support chat's key `a2a-key-support-app`
-was added: `infra/k8s/secrets.sh` now writes 18 secrets (17 without the optional Groq key):
+The screenshot shows the secret names in Vault (`vault kv list` never prints values) and their ExternalSecrets: 16
+secrets in 7 namespaces, all `SecretSynced`. It predates the MCP split of 2026-10-24. Since then `card-data-mcp` and
+`policy-rag-mcp` each have a Secret in place of `card-support-mcp`'s, and the support chat's key
+`a2a-key-support-app` was added. `infra/k8s/secrets.sh` now writes 18 secrets (17 without the optional Groq key):
 
 ![Git Bash: vault kv list of secret/card-fraud and its kagent folder, the ClusterSecretStore vault Valid, 16 ExternalSecrets SecretSynced](../images/vault_eso.png)
 
 Jenkins, outside the cluster, keeps its own credentials, the cosign key among them ([cicd.md](cicd.md#jenkins-setup)).
 
+## Gotchas
+
+- The hosts can come up on plain HTTP after `tls.sh`: `edge.sh` turns TLS on only if the Secret
+  `nginx-ingress/wildcard-tls` already exists, and External Secrets creates it in the background. `tls.sh` waits up
+  to 2 minutes for it before it runs `edge.sh`
+  ([`infra/k8s/tls.sh`
+  L26-L27](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/tls.sh#L26-L27));
+  if that wait ran out, run `edge.sh` again.
+
 ## Limits
 
 - Vault runs in dev mode, in memory and unsealed: after a restart it is empty until `vault.sh` runs again (the synced
-  Secrets stay). A real deployment would use Raft storage, several replicas and auto-unseal through a KMS (key
-  management service).
+  Secrets stay). Its root token sits in the Helm release and the pod environment. A real deployment would use Raft
+  storage, several replicas and auto-unseal through a KMS (key management service).
 - The domain points at `127.0.0.1`, so the HTTPS hosts work only on this machine; the certificate is a real public one.
 
 Coursework rubric: C37 to C43, C54.

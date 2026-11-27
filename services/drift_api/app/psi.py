@@ -1,6 +1,6 @@
 """Population Stability Index between a reference profile (training data) and live counts on the same bins.
 
-  PSI = sum over bins (live% - ref%) * ln(live% / ref%)      < 0.1 stable, 0.1-0.25 moderate, > 0.25 major drift
+  PSI = sum over bins (live% - ref%) * ln(live% / ref%)      stable up to 0.1, moderate up to 0.25, major above 0.25
 Bins are the reference's quantile edges plus one bin for missing values, so a feature that suddenly goes NULL
 (a broken join, a dead stream) drifts too.
 """
@@ -13,9 +13,9 @@ MISSING = "missing"
 
 
 def bin_of(value: float | None, edges: list[float]) -> str:
-    """Bin label of a value: index of the quantile interval (an edge closes its bin: (e[i-1], e[i]]), or `missing`.
-    Closed on the right so a value equal to an edge has a bin of its own side: for a 0/1 flag whose deciles are all
-    0 (edges [0.0]) 0 -> "0" and 1 -> "1"; bisect_right put both in "1" and the flag could never drift."""
+    """Bin label of a value: the index of its quantile interval, or `missing` for None and NaN.
+    Bin i is (edges[i-1], edges[i]], so a value equal to an edge falls in the bin that edge closes. For a 0/1 flag
+    whose deciles are all 0 (edges [0.0]), 0 lands in bin "0" and 1 in bin "1", and a shift toward 1 shows as drift."""
     if value is None or (isinstance(value, float) and math.isnan(value)):
         return MISSING
     return str(bisect.bisect_left(edges, value))

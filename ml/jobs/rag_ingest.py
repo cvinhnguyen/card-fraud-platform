@@ -112,13 +112,13 @@ def write(ds: str) -> str:
     path = HISTORY.removeprefix("s3a://")
     exists = s3().get_file_info(path).type != pafs.FileType.NotFound
     history = pd.concat([read_parquet(HISTORY), df]) if exists else df
-    # ponytail: re-ingesting the same document version keeps one row per (chunk, version, text): the newest
+    # Re-ingesting the same document version keeps one row per (chunk, version, text): the newest.
     history = history.drop_duplicates(["chunk_id", "event_timestamp", "text"], keep="last")
     write_parquet(history, HISTORY)
     store = FeatureStore(repo_path=os.environ["FEAST_KB_REPO"])
     store.write_to_online_store("policy_chunks", df)
-    # ponytail: a section deleted from a document stays online until the online table is rebuilt (Feast has no
-    # delete by entity); the bank's documents only grow between versions here.
+    # Known limit: a section deleted from a document stays online until the online table is rebuilt, because Feast
+    # has no delete by entity. The bank's documents here only grow between versions.
     print(f"offline history {len(history)} rows ({HISTORY}); online: {len(df)} chunks written")
     return HISTORY
 

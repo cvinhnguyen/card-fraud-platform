@@ -1,10 +1,10 @@
 # Spark optimization
 
 Three problems in the bank's batch data would make the daily pipelines slow or wrong
-([data_characteristics.md](../data-platform/data_characteristics.md)): join skew (70% of the payments go to 10 big
-merchants, so one Spark task does most of the work), schema evolution (payments from 2024-07-01 carry two new
-columns), and duplicates (an export re-run sends 2% of the rows twice, counted twice in every total). The fixes run in
-DP1 (data pipeline: ingest to bronze) and DP2 (bronze to silver and gold)
+([data_characteristics.md](../data-platform/data_characteristics.md)). 10 big merchants get 70% of the payments, so
+in a join one Spark task does most of the work (join skew). Payments from 2024-07-01 carry two new columns (schema
+evolution). An export re-run sends 2% of the rows twice, and every total counts them twice (duplicates). The fixes
+run in DP1 (the pipeline that loads the sources into bronze) and DP2 (bronze to silver and gold)
 ([In the Airflow pipeline](#in-the-airflow-pipeline), [airflow.md](../data-platform/airflow.md)).
 
 | | |
@@ -12,7 +12,7 @@ DP1 (data pipeline: ingest to bronze) and DP2 (bronze to silver and gold)
 | Code | [`pipelines/spark/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark), [`pipelines/airflow/dags/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags) |
 | Runs on | compose profile `batch` (jobs run inside the `spark-master` container); in the pipeline, Airflow DAGs `dp1_source_to_bronze`, `dp2_bronze_to_silver` and `dp2_silver_to_gold` |
 | Reads | the export bucket `s3a://core-banking-export/transactions/`, `bronze.raw_transactions`, `bronze.raw_merchants`, `silver.stg_transactions` |
-| Writes | `bronze.raw_transactions` (on a lakeFS run branch), `silver.stg_transactions`; the skew benchmark writes to the `noop` sink |
+| Writes | `bronze.raw_transactions` (on a lakeFS run branch), `silver.stg_transactions`; the skew benchmark writes to the `noop` sink, which computes the result and writes nothing |
 | Related | [spark_jobs.md](../data-platform/spark_jobs.md), [airflow.md](../data-platform/airflow.md), [scale_100g.md](scale_100g.md), [novel_lakefs_wap.md](../data-platform/novel_lakefs_wap.md) |
 
 ## Results at a glance
@@ -171,8 +171,8 @@ compare methods within a row. Median of 3 runs, seconds; 8 cores, 32M rows.
 | 80% | 21.5% | 48.6 | 42.4 | 38.1 | 18.7 | 19.4 s |
 | 70% (as generated, no re-assignment) | 23.9% | 51.2 | 45.5 | 38.0 | 23.9 | 17.4 s |
 
-- At 30% the biggest key (8.1%) is below one core's fair share (12.5%). Salting gains nothing (44.4 s both): it pays
-  back its saving for the extra column and the 32 copies of `merchants`. AQE is still 5.7 s faster, because the
+- At 30% the biggest key (8.1%) is below one core's fair share (12.5%). Salting gains nothing (44.4 s both): what it
+  saves on the hot key it spends on the extra column and the 32 copies of `merchants`. AQE is still 5.7 s faster, because the
   baseline's slowest task still reads 175 MB (9.2 s).
 - From 60% the hot key exceeds the fair share: the baseline grows by 1.5 to 2.7 s per row, AQE stays between 37.7 and
   38.7 s, and salting moves by 0.7 s from 60% to 80%.
@@ -305,12 +305,14 @@ In Airflow this is the DP2 task `build_silver`, checked by `validate_dp2_silver`
 
 ## In the Airflow pipeline
 
-Every Spark job of the pipeline is a task made by `spark_job()` in
+Every Spark job of the pipeline is an Airflow task made by `spark_job()` in
 [`pipelines/airflow/dags/common.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/common.py):
-a `SparkSubmitOperator` to the standalone master in the pool `spark` (1 slot, so applications queue in Airflow
-instead of fighting for the 3 GB worker), with the same Spark settings for every job (`SPARK_CONF`,
-[`pipelines/airflow/dags/common.py` L92-L99](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/common.py#L92-L99);
-helper [`pipelines/airflow/dags/common.py` L104-L111](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/common.py#L104-L111)):
+a `SparkSubmitOperator` that submits to the standalone master in the pool `spark`. The pool has 1 slot, so
+applications queue in Airflow instead of fighting for the 3 GB worker. Every job gets the same Spark settings,
+`SPARK_CONF`
+([`pipelines/airflow/dags/common.py` L92-L101](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/common.py#L92-L101)).
+The helper
+([`pipelines/airflow/dags/common.py` L104-L111](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/common.py#L104-L111)):
 
 ```python
 def spark_job(task_id: str, script: str, args: list[str] | None = None, env: dict | None = None,
@@ -329,7 +331,7 @@ Each zone is validated (Great Expectations) before the next DAG reads it:
 |---|---|---|---|
 | Schema evolution | `dp1_source_to_bronze.ingest_exports`, after the S3 sensor `wait_for_export` and `create_branch` | `ingest_bronze.py --part exports --until <ds+1> --txn-root s3a://bronze/dp1_<ds>`: reads only the new export folders, `mergeSchema` on read and append, on the run's lakeFS branch | `validate_dp1`, on the branch before `merge_to_main` |
 | Duplicates | `dp2_bronze_to_silver.build_silver` | `build_silver.py`: `row_number()` per `transaction_id` (latest `created_ts`), MERGE into `silver.stg_transactions` | `validate_dp2_silver`: for the new export date, row count = distinct ids of the bronze slice, `transaction_id` unique ([`pipelines/spark/validate.py` L87-L89](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/validate.py#L87-L89)) |
-| Skew (join with a small table) | `build_silver` and `build_labels` | broadcast joins: the 34-unit mapping ([`pipelines/spark/build_silver.py` L30](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/build_silver.py#L30)) and the card owner table ([`pipelines/spark/build_labels.py` L61](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/build_labels.py#L61)); AQE stays on (Spark's default, not overridden in `spark-defaults.conf`) | `validate_dp2_gold` |
+| Skew (join with a small table) | `build_silver` and `build_labels` | broadcast joins: the province mapping, 63 old names to 34 new units ([`pipelines/spark/build_silver.py` L30](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/build_silver.py#L30)) and the card owner table ([`pipelines/spark/build_labels.py` L61](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/build_labels.py#L61)); AQE stays on (Spark's default, not overridden in `spark-defaults.conf`) | `validate_dp2_silver` for `build_silver`, `validate_dp2_gold` for `build_labels` |
 
 ### DP1
 
@@ -364,7 +366,7 @@ The lakeFS tasks are in [novel_lakefs_wap.md](../data-platform/novel_lakefs_wap.
 ### DP2
 
 DP2 is two DAGs. `dp2_bronze_to_silver` runs `build_silver`, `validate_dp2_silver` and `publish_silver`
-([`pipelines/airflow/dags/dp2_bronze_to_silver.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp2_bronze_to_silver.py#L27-L30)):
+([`pipelines/airflow/dags/dp2_bronze_to_silver.py` L27-L30](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp2_bronze_to_silver.py#L27-L30)):
 
 ```python
 with DAG("dp2_bronze_to_silver", schedule=[BRONZE], start_date=datetime(2026, 10, 1), catchup=False, max_active_runs=1,
@@ -374,7 +376,7 @@ with DAG("dp2_bronze_to_silver", schedule=[BRONZE], start_date=datetime(2026, 10
 ```
 
 `dp2_silver_to_gold` runs on the silver event and builds gold with dbt and the labels in parallel
-([`pipelines/airflow/dags/dp2_silver_to_gold.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp2_silver_to_gold.py#L38-L48)):
+([`pipelines/airflow/dags/dp2_silver_to_gold.py` L38-L48](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp2_silver_to_gold.py#L38-L48)):
 
 ```python
 with DAG("dp2_silver_to_gold", schedule=[SILVER], start_date=datetime(2026, 10, 1), catchup=False, max_active_runs=1,

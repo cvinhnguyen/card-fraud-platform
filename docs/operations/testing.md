@@ -2,13 +2,13 @@
 
 A bug in the Scoring API declines good customers or lets fraud through; a bug in an MCP (Model Context Protocol)
 server feeds the agents wrong data. These tests guard Layer 2's two APIs (Scoring API, Drift API) and Layer 3's three
-MCP servers ([below](#layer-3-the-card-support-mcp-servers)) with fakes, equivalence partitioning and boundary values,
+MCP servers ([Layer 3: the card support MCP servers](#layer-3-the-card-support-mcp-servers)) with fakes, equivalence partitioning and boundary values,
 property-based tests, mutation testing and a locust load test.
 
 | | |
 |---|---|
 | Code | [`services/scoring_api/tests/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/scoring_api/tests), [`services/drift_api/tests/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/drift_api/tests), [`services/card_support_mcp/tests/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/card_support_mcp/tests) |
-| Runs on | the `test` stage of each service's image; Jenkins jobs `fraud-scoring-api`, `fraud-drift-api` and `card-support-mcp`; load tests: a locust container on the compose network (Scoring API), a locust pod in kind namespace `card-support` (card-data) |
+| Runs on | the `test` stage of each service's image; Jenkins jobs `fraud-scoring-api`, `fraud-drift-api` and `card-support-mcp`; load tests: a locust container on the compose network (Scoring API), a locust pod in kind namespace `card-support` (card-data), and locust against the coordinator through agentgateway (agents) |
 | Related | [serving.md](../ml-platform/serving.md), [drift.md](../ml-platform/drift.md), [agents.md](../llm-platform/agents.md), [cicd.md](cicd.md) |
 
 ## Where it fits
@@ -23,16 +23,19 @@ property-based tests, mutation testing and a locust load test.
 
 ## How it works
 
-Each code base tests in the `test` stage of its own Docker image, against the image's exact dependency pins, behind
-a coverage gate of 90%:
-
-| Test | Question it answers |
-|---|---|
-| example tests with fakes | right result for a known case, without a real Redis, KServe or Kafka? |
-| equivalence partitioning and boundary values | inputs that should behave alike treated alike, and the edges (a score exactly on a threshold, an amount of 0) right? |
-| property-based tests (hypothesis) | a rule holds for thousands of generated inputs? |
-| mutation testing (mutmut) | would the tests notice subtly wrong code? mutmut changes the code and counts the changes no test catches |
-| load test (locust) | how many requests per second before latency or errors climb? |
+1. Each code base runs its tests in the `test` stage of its own Docker image, against the image's exact dependency
+   pins, behind a coverage gate of 90% ([Run it](#run-it)).
+2. Example tests with fakes check the right result for a known case, without a real Redis, KServe or Kafka
+   ([Fakes over mocks](#fakes-over-mocks)).
+3. Equivalence partitioning and boundary values check that inputs that should behave alike are treated alike, and
+   that the edges are right, such as a score exactly on a threshold or an amount of 0
+   ([Equivalence partitioning and boundary values](#equivalence-partitioning-and-boundary-values)).
+4. Property-based tests (hypothesis) check that a rule holds for thousands of generated inputs
+   ([Property-based tests (hypothesis)](#property-based-tests-hypothesis)).
+5. Mutation testing (mutmut) changes the code and counts the changes no test catches, so it shows whether the tests
+   notice subtly wrong code ([Mutation testing (mutmut 3.8)](#mutation-testing-mutmut-38)).
+6. A load test (locust) measures how many requests per second a service takes before latency or errors climb
+   ([Load test (locust)](#load-test-locust)).
 
 ## Run it
 
@@ -68,8 +71,8 @@ the same line in the Drift API).
 | Drift API | 57 | 100% | 2026-11-13; again in Jenkins `fraud-drift-api` #1, 2026-11-21 |
 
 The Drift API's endpoint moved from `/v1/events` (batches from a Kafka forwarder) to `POST /v1/inference-events` for
-KServe's CloudEvents ([drift.md](../ml-platform/drift.md)); its 57 tests include one that no PSI (population
-stability index) gauge is exported for too few events.
+KServe's CloudEvents ([drift.md](../ml-platform/drift.md)). One of its 57 tests checks that no PSI (population
+stability index) gauge is exported when there are too few events.
 
 The Scoring API's coverage report, 100% of 205 statements, from before the prediction-log fix of 2026-11-13 (after it:
 97 passed, 100% of 209 statements):
@@ -89,7 +92,7 @@ L17-L75](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602
 with the real clients' small interfaces, which can be told to fail or hang. The real clients are tested against
 recorded HTTP (respx) and a patched Kafka producer
 ([`services/scoring_api/tests/test_clients.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/scoring_api/tests/test_clients.py)).
-No test needs Redis, KServe or Kafka; the price is a bug only a real client triggers ([Gotchas](#gotchas)).
+No test needs Redis, KServe or Kafka ([Limits](#limits)).
 
 ### Equivalence partitioning and boundary values
 
@@ -105,7 +108,7 @@ and
 |---|---|
 | score vs thresholds | 0 and 1, inside each partition, just below / at / just above `t_low` and `t_high` |
 | threshold config | `t_low > t_high`, < 0, > 1 rejected; `(0,0)`, `(0,1)`, `(1,1)`, equal thresholds accepted |
-| amount (fallback) | 1, inside, just below / at / above 2,000,000 VND, the largest valid amount |
+| amount (fallback) | 1, inside, just below / at / above the 2,000,000 VND limit, and 10 bn, the largest valid amount |
 | request schema | amount -1 / 0 / 1 / 10 bn / 10 bn + 1, currency `VND` / `USD` / lower case / 2 or 4 letters, channel valid / unknown / empty, id lengths 0 / 1 / 64 / 65, device absent / 64 / 65 |
 | inference event | `ce-type` request / response / unknown (400) / missing (422); a GET call's event with no `instances` or `predictions` (accepted, not counted); malformed bodies: not JSON, positional instance of the wrong length, non-numeric value, an instance that is neither dict nor list, `instances` not a list, body not an object, a prediction that is not a number (400) |
 | PSI level | 0.1 and 0.25 exactly and either side |
@@ -125,12 +128,13 @@ for the drift report):
 
 ### Mutation testing (mutmut 3.8)
 
-Mutation covers only the code changed in the phase that added Layer 2 (the rubric's rule), set in each `setup.cfg`
+Mutation testing covers only the code changed in the phase that added Layer 2, as the rubric asks. Each `setup.cfg`
+sets this
 ([`services/scoring_api/setup.cfg`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/scoring_api/setup.cfg),
-[`services/drift_api/setup.cfg`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/drift_api/setup.cfg)):
-`policy.py` and `scorer.py` of the Scoring API, `psi.py` and `store.py` of the Drift API. mutmut flips operators and
-constants (`>=` to `>`, `0.25` to `1.25`, ...) and reruns the tests; a survivor is a line no test really checks.
-Jenkins fails the build below 80% killed.
+[`services/drift_api/setup.cfg`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/drift_api/setup.cfg)).
+It mutates `policy.py` and `scorer.py` of the Scoring API and `psi.py` and `store.py` of the Drift API. mutmut flips
+operators and constants (`>=` to `>`, `0.25` to `1.25`, ...) and reruns the tests; a surviving mutant marks code no
+test checks. Jenkins fails the build below 80% killed.
 
 | Service | First run (2026-10-20) | Survivors | After the fixes (2026-10-20) | Rerun on 2026-11-13 |
 |---|---|---|---|---|
@@ -143,11 +147,16 @@ changed on 2026-11-12 for the Knative event feed. Jenkins build #2 of `fraud-sco
 
 What the survivors of the first run were:
 
-- Real gaps, now tested. PSI had no exact-value test, so `|` to `&` over the bins, `+=` to `=` and the defaults for
-  a bin missing on one side survived (now three exact cases, one the docs example 0.416). Also untested: a fallback
-  event *followed by* a counted one (`continue` to `break`), the TTL (time to live) on a key other than the bucket,
-  bucket names (`// 61`), the feature store request, stage latency labels and values, the fallback log line, and the
-  prediction log's timestamps (python mode writes `2026-10-16 09:30:00`, not ISO).
+- Real gaps, now tested:
+  - PSI had no exact-value test, so `|` to `&` over the bins, `+=` to `=` and the defaults for a bin missing on one
+    side survived. It now has three exact cases, one of them a 50/50 reference against an 80/20 live split (0.416).
+  - a fallback event *followed by* a counted one (`continue` to `break`)
+  - the TTL (time to live) on a key other than the bucket
+  - bucket names (the mutant `// 61` in place of `// 60`)
+  - the feature store request
+  - stage latency labels and values
+  - the fallback log line
+  - the prediction log's timestamps (python mode writes `2026-10-16 09:30:00`, not ISO)
 - Dead code, deleted: `b.decode() if isinstance(b, bytes) else b` (redis-py without `decode_responses` always
   returns bytes).
 - Equivalent mutants, marked `# pragma: no mutate`: `pipeline(transaction=False)` to `True` / `None` (same counts)
@@ -171,10 +180,10 @@ docker run --rm --network fraud_default -e CARDS_FILE=/w/cards.txt -v <repo>/ser
 
 | Run | Users | Requests | Throughput | p50 / p95 / p99 | HTTP failures | Fallback decisions |
 |---|---:|---:|---:|---:|---:|---:|
-| SLA ([report](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/docs/images/locust_report.html)) | 3 | 4,109 | 34.5 req/s | 31 / 50 / 77 ms | 0 | 9 (0.2%) |
-| Overload ([report](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/docs/images/locust_overload.html)) | 20 | 3,463 | 58.0 req/s | 290 / 410 / 490 ms | 0 | 641 (18%) |
+| SLA, service-level agreement ([`locust_report.html`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/docs/images/locust_report.html)) | 3 | 4,109 | 34.5 req/s | 31 / 50 / 77 ms | 0 | 9 (0.2%) |
+| Overload ([`locust_overload.html`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/docs/images/locust_overload.html)) | 20 | 3,463 | 58.0 req/s | 290 / 410 / 490 ms | 0 | 641 (18%) |
 
-- The SLA (service-level agreement) run stays within one worker's capacity (~45 req/s,
+- The SLA run stays within one worker's capacity (~45 req/s,
   [serving.md](../ml-platform/serving.md)) and meets the design's p99 < 100 ms.
 - Overloaded, it never errors: requests past their 200 ms budget get the fallback rule. More load needs replicas
   (KEDA on requests per second, course Module 2), not a bigger budget.
@@ -202,20 +211,20 @@ The tests build each server with fakes of its adapters; Jenkins job `card-suppor
 
 | Service | Tests | Coverage |
 |---|---:|---:|
-| Card support MCP servers (one code base) | 119 (118 in the build below; the Feast read timeout test was added on 2026-11-13) | 98.32% |
+| Card support MCP servers (one code base) | 120 on 2026-11-26 (118 in the build below; the Feast read timeout test was added on 2026-11-13, the test of a card without daily stats on 2026-11-26) | 98.33% |
 
-Build #21 (2026-11-21) confirms both numbers. Stage "Unit tests + coverage gate"
+Build #21 (2026-11-21) measured 119 tests at 98.32%. Stage "Unit tests + coverage gate"
 ([`services/card_support_mcp/Jenkinsfile`
 L31-L37](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/card_support_mcp/Jenkinsfile#L31-L37))
 of build #16 (2026-10-24, commit `7da43e5`): 118 passed, total coverage 98.31% against the 90% gate:
 
 ![Jenkins console of card-support-mcp: 118 passed, total coverage 98.31% against the 90% gate](../images/test_mcp_jenkins_tests.png)
 
-Uncovered are the constructors that open the real Feast repos, lines 28-30 and 49-50 of `clients.py`
+Uncovered are the constructors that open the real Feast repos
 ([`services/card_support_mcp/app/clients.py`
-L29-L31](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/card_support_mcp/app/clients.py#L29-L31),
+L29-L32](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/card_support_mcp/app/clients.py#L29-L32),
 [`services/card_support_mcp/app/clients.py`
-L29-L30](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/card_support_mcp/app/clients.py#L29-L30)).
+L54-L55](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/card_support_mcp/app/clients.py#L54-L55)).
 They need the registry database and the online stores, so the pipeline's smoke test covers them.
 
 ### Fixtures and mocks
@@ -349,3 +358,8 @@ on one GPU.
       -o
       addopts=
   ```
+
+## Limits
+
+- The fakes stand in for Redis, KServe and Kafka, so a bug that only a real client triggers passes every test, as
+  the empty `/metrics` in [Gotchas](#gotchas) did.

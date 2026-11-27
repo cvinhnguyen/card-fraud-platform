@@ -2,9 +2,9 @@
 
   gold.fact_transaction (last DAYS days) + dim_merchant -> serving.mart.obt_card_txn (one big table, no joins at read time)
 
-Rows are written in txn_ts order, as a daily append would, so a BRIN index on txn_ts stays useful.
+Rows are written in txn_ts order, as a daily append would, so a BRIN (block range) index on txn_ts stays useful.
 Indexes and the EXPLAIN before/after live in infra/sql/serving_indexes.sql.
-ponytail: same Postgres instance as core_banking to save RAM on the laptop; a real setup gives serving its own server.
+Serving shares the Postgres instance of core_banking to save RAM on the laptop; a real setup gives it its own server.
 
 Usage (repo root; the `serving` database must exist, see docs/performance/storage_optimization.md):
   docker compose -f infra/docker-compose.yaml exec spark-master /opt/spark/bin/spark-submit /opt/jobs/load_serving.py

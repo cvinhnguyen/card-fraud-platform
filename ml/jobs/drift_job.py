@@ -1,12 +1,14 @@
 """Drift job of the Airflow DAG `drift_monitoring`: the live period's features from the Feast offline store, scored by
 the production model, compared with the ground truth and with the training profile; results to MLflow.
 
-  inputs   payments of the last --days days (the ground-truth label table: transaction_id, is_fraud), their
-           request fields (silver), point-in-time features (Feast, same feature service as the model)
-  outputs  PR-AUC / recall at 1% FPR / fraud rate on the window, PSI of every feature and of the score vs the
-           model's reference profile -> one MLflow run per check (experiment card_fraud_monitoring)
-           and a JSON verdict (stdout, last line) for the DAG's branch: retrain when any PSI > threshold or the
-           PR-AUC fell more than --max-drop below the model's own test PR-AUC
+It reads the payments of the last --days days from the ground-truth label table (transaction_id, is_fraud), their
+request fields from silver, and their point-in-time features from Feast (the model's own feature service).
+
+For that window it computes PR-AUC, recall at 1% FPR (false positive rate) and the fraud rate, and the PSI
+(Population Stability Index) of every feature and of the score against the model's reference profile. Each check
+is one MLflow run in experiment card_fraud_monitoring. The last stdout line is a JSON verdict for the DAG's branch:
+retrain when any PSI is above --psi-threshold, or when the PR-AUC fell more than --max-drop below the model's own
+test PR-AUC.
 
 Usage (Airflow feast venv, or the ml image): python ml/jobs/drift_job.py --end 2026-11-15 --days 7
 """
@@ -17,7 +19,6 @@ import os
 import sys
 
 import numpy as np
-import pandas as pd
 from pyspark.sql import functions as F
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # ml/, for fraud_ml
@@ -78,15 +79,19 @@ def main(end: dt.date, days: int, psi_threshold: float, max_drop: float) -> dict
     return verdict
 
 
-def log_to_mlflow(v: dict, psi: dict[str, float]) -> None:
+def log_to_mlflow(verdict: dict, psi: dict[str, float]) -> None:
     """One MLflow run per check in experiment card_fraud_monitoring: the history of drift and live performance."""
     import mlflow
     mlflow.set_experiment("card_fraud_monitoring")
-    with mlflow.start_run(run_name=f"drift-{v['window_end']}", tags={"model_version": str(v["model_version"])}):
-        mlflow.log_params({"window_end": v["window_end"], "days": v["days"], "model_version": v["model_version"]})
-        mlflow.log_metrics({k: v[k] for k in ("pr_auc", "test_pr_auc", "fraud_rate", "worst_psi")
-                            if isinstance(v[k], (int, float))} | {"retrain": float(v["retrain"]), "rows": v["rows"]}
-                           | {f"psi.{k}": round(x, 5) for k, x in psi.items()})
+    with mlflow.start_run(run_name=f"drift-{verdict['window_end']}",
+                          tags={"model_version": str(verdict["model_version"])}):
+        mlflow.log_params({"window_end": verdict["window_end"], "days": verdict["days"],
+                           "model_version": verdict["model_version"]})
+        mlflow.log_metrics(
+            {k: verdict[k] for k in ("pr_auc", "test_pr_auc", "fraud_rate", "worst_psi")
+             if isinstance(verdict[k], (int, float))}
+            | {"retrain": float(verdict["retrain"]), "rows": verdict["rows"]}
+            | {f"psi.{k}": round(x, 5) for k, x in psi.items()})
 
 
 if __name__ == "__main__":

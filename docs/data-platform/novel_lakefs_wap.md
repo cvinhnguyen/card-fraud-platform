@@ -1,15 +1,18 @@
 # Novel idea: Write-Audit-Publish for the nightly export with lakeFS
 
 Layer 1 novel idea: DP1 (the data pipeline that ingests the sources into bronze) loads the nightly core banking
-export with Write-Audit-Publish on [lakeFS](https://docs.lakefs.io/), Git-like branches, commits and merges over
-object storage. Each run writes the export on its own branch, checks it there, and merges into `main`, which silver,
-dbt and Trino read, only if every check passed, so a broken export (wrong values, missing rows) never reaches readers.
-Not covered in EDAI: data version control over a data lake (branches, commits, merges, zero-copy import with lakeFS)
-and Write-Audit-Publish; the course's Delta Lake (versions of one table) and Great Expectations are used unchanged.
+export with Write-Audit-Publish on [lakeFS](https://docs.lakefs.io/), a tool that adds Git-like branches, commits and
+merges to object storage. Each run writes the export on its own branch and checks it there. Silver, dbt and Trino read
+`main`, and the run merges into `main` only if every check passed, so a broken export (wrong values, missing rows)
+never reaches readers.
 
-Proof: in [the run of 2026-10-24](#the-run-of-2026-10-24-step-by-step) an export with 20 card numbers stayed on its
-branch, `main` kept 0 and DP2 (bronze to silver and gold) did not start; the corrected export was then published in
-one merge ([How the result is judged](#how-the-result-is-judged)).
+The EDAI course did not cover data version control over a data lake (branches, commits, merges and zero-copy import
+with lakeFS) or Write-Audit-Publish. The course's Delta Lake (versions of one table) and Great Expectations are used
+unchanged.
+
+In [the run of 2026-10-24](#the-run-of-2026-10-24-step-by-step) an export with 20 card numbers stayed on its branch.
+`main` held 0 card numbers and DP2 (bronze to silver and gold) did not start. The corrected export was then published
+in one merge ([How the result is judged](#how-the-result-is-judged)).
 
 | | |
 |---|---|
@@ -47,12 +50,14 @@ flowchart LR
 2. Write: each run creates the branch `dp1_<ds>` from `main` and appends the day's export there. Only the export goes
    through a branch ([Scope](#scope-one-table-chosen-by-who-delivers-it)).
 3. Audit: the run commits the branch and runs the Great Expectations checks on it, including that every `card_id` is
-   a token.
+   a token ([How it is wired](#how-it-is-wired)).
 4. Publish: if every check passes, `merge_to_main` moves `main` to the new commit in one step and records the
    Airflow run id and validation results path; lakeFS keeps every published export. `publish_bronze` then emits the
-   Airflow dataset event `lakehouse://bronze`, which schedules DP2.
+   Airflow dataset event `lakehouse://bronze`, which schedules DP2
+   ([The corrected export is published](#4-the-corrected-export-is-published)).
 5. If a check fails, the run stops: `main` is unchanged, the branch stays for the source team, and no event starts
-   DP2. A DP2 run started by hand reads `main` and misses the bad export too.
+   DP2. A DP2 run started by hand reads `main` and misses the bad export too
+   ([A broken export is held on its branch](#3-a-broken-export-is-held-on-its-branch)).
 
 ## Run it
 
@@ -93,10 +98,10 @@ object store.
 | File | What it does |
 |---|---|
 | [`docker-compose.yaml` L189-L215](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/docker-compose.yaml#L189-L215) | lakeFS 1.88 in the `batch` profile: objects in the SeaweedFS bucket `lakefs-data`, metadata in a local key-value store in the volume `lakefs_data`. `LAKEFS_EMAIL_SUBSCRIPTION_ENABLED=false` skips the first-start company e-mail form; the admin user and keys come from `infra/.env`. |
-| [`infra/conf/spark/spark-defaults.conf` L19-L24](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/conf/spark/spark-defaults.conf#L19-L24), [`infra/conf/hive/hive-site.xml` L14-L17](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/conf/hive/hive-site.xml#L14-L17) | S3A settings for the bucket `bronze` only: `s3a://bronze/<branch>/...` goes to the lakeFS S3 gateway, every other bucket to SeaweedFS, so no other read changes. |
+| [`infra/conf/spark/spark-defaults.conf` L19-L24](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/conf/spark/spark-defaults.conf#L19-L24), [`infra/conf/hive/hive-site.xml` L14-L17](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/conf/hive/hive-site.xml#L14-L17) | Settings of S3A, the Hadoop S3 client that Spark and the metastore use, for the bucket `bronze` only: `s3a://bronze/<branch>/...` goes to the lakeFS S3 gateway, every other bucket to SeaweedFS, so no other read changes. |
 | [`infra/init_lakefs.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/init_lakefs.py) | Run once: creates the repository `bronze`, imports the table into `main` without copying it, protects `main` (no direct writes or commits) and points the metastore table at `s3a://bronze/main/raw_transactions`, so silver and dbt keep the table name. |
 | [`infra/conf/trino/catalog/lakefs.properties`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/conf/trino/catalog/lakefs.properties) | Trino reads the table as `lakefs.bronze.raw_transactions`; every other table stays in the catalog `delta`. |
-| [`common.py` L183-L228](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/common.py#L183-L228) | `create_branch`, `commit_branch` and `merge_to_main`: three lakeFS API calls. The commit carries the Airflow run id, the merge commit also the validation results path. |
+| [`common.py` L183-L228](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/common.py#L183-L228) | `create_branch`, `commit_branch` and `merge_to_main`: three tasks that make five lakeFS API calls, since the first and the last also delete a branch. The commit carries the Airflow run id, the merge commit also the validation results path. |
 | [`dp1_source_to_bronze.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp1_source_to_bronze.py) | The branch `dp1_<ds>`, `ingest_exports` and `validate_dp1` with `--txn-root s3a://bronze/dp1_<ds>`, and the task order: ingest, commit, validate, merge, publish bronze. |
 
 `ingest_bronze.py` refuses to append an export to `main` (`--txn-root` is required and must be a branch,
@@ -106,17 +111,18 @@ and `rewind_days.py` deletes days on a branch of its own and merges it
 ([`pipelines/spark/rewind_days.py`
 L49-L55](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/rewind_days.py#L49-L55)).
 
-Lineage (added 2026-10-25): OpenLineage sees the Spark write on the branch but not the merge, an API call, and it
-named the written dataset after the branch, a new one every run. `spark-defaults.conf` now drops `dp1_<ds>/` from
-dataset names (`spark.openlineage.dataset.removePath.pattern`, [`spark-defaults.conf`
-L42-L44](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/conf/spark/spark-defaults.conf#L42-L44)),
-and the DP1 DAG declares the hop with `inlets` / `outlets`, as `rag_ingest` does
+Lineage needed two changes on 2026-10-25. OpenLineage sees the Spark write on the branch, but not the merge, which is
+an API call. It also named the written dataset after the branch, a new one every run. `spark-defaults.conf` now drops
+`dp1_<ds>/` from dataset names (`spark.openlineage.dataset.removePath.pattern`, [`spark-defaults.conf`
+L42-L44](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/conf/spark/spark-defaults.conf#L42-L44)).
+
+The DP1 DAG declares the missing hop with `inlets` and `outlets`, the same way the `rag_ingest` DAG does
 ([`dp1_source_to_bronze.py`
 L39-L43](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp1_source_to_bronze.py#L39-L43),
 [dp1_source_to_bronze.py L54](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp1_source_to_bronze.py#L54),
-[dp1_source_to_bronze.py L59](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp1_source_to_bronze.py#L59)):
+[dp1_source_to_bronze.py L59](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp1_source_to_bronze.py#L59)).
 `ingest_exports` reads `s3 core-banking-export/transactions` and writes `s3 bronze/raw_transactions` (the
-repository), and `merge_to_main` reads that and writes `hive bronze.raw_transactions`.
+repository). `merge_to_main` reads that and writes `hive bronze.raw_transactions`.
 
 ## The run of 2026-10-24, step by step
 
@@ -146,7 +152,7 @@ of the task before; the run took about 4 minutes, almost all of it Spark.
 
 ### 3. A broken export is held on its branch
 
-To test the gate, 20 of the 8,189 rows in the export of 2026-11-06 got the card number 4111 1111 1111 1111 in
+To test the checks, 20 of the 8,189 rows in the export of 2026-11-06 got the card number 4111 1111 1111 1111 in
 `card_id` (a public test number). The run for 2026-11-05 appended and committed it on
 `dp1_20261105`. The token check on `card_id`
 ([`pipelines/spark/validate.py`
@@ -216,12 +222,26 @@ Before the lineage fix, the run of 2026-11-06 left an orphan dataset named after
 |---|---|
 | Readers never saw the bad rows. | After the failed run `main` still pointed at `762e91da`, ended at the export of 2026-11-05 and held 0 card numbers; DP2 never started. |
 | Publishing is one step. | The merge moves `main` to a new commit, so a reader sees the day before or the whole new export. |
-| `main` cannot be written around the gate. | A direct upload and a direct commit get `403`. |
-| The cost is small. | One more service, 536 MiB of the 8 GB Docker VM, and three API calls per run, well under a second; the checks and Spark jobs are unchanged. |
+| No write reaches `main` without the checks. | A direct upload and a direct commit get `403`. |
+| The cost is small. | One more service, 536 MiB of the 8 GB Docker VM, and five API calls per run, well under a second; the checks and Spark jobs are unchanged. |
 
 The runs do not test detection: the broken export is simulated (a test number in 20 rows) and the check already
 existed in DP1. lakeFS changes where the rows are while a check runs, so any other failed check on the export (row
 count, nulls, schema) stops it the same way.
+
+## Gotchas
+
+- `bronze.raw_transactions` breaks when the Docker volume `lakefs_data` is lost (`docker compose down -v`, a Docker
+  Desktop reset), and silver, DP2 and Trino fail. The objects stay in SeaweedFS, but exports appended through lakeFS
+  have generated names in `s3://lakefs-data` that only the lakeFS metadata maps back. To recover:
+  1. Delete the leftover `s3://lakefs-data/bronze/` prefix.
+  2. Run [`init_lakefs.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/init_lakefs.py)
+     again; it imports the table as it was at the import (exports up to 2026-11-04).
+  3. Rerun DP1 for every later business day; the export files are still in `core-banking-export`.
+
+  lakeFS can also dump and restore a repository's refs (`lakectl refs-dump` and `refs-restore`), not set up here.
+- Trino's `delta.bronze.raw_transactions` no longer works, because that catalog cannot reach the bucket `bronze`. Use
+  `lakefs.bronze.raw_transactions`.
 
 ## Limits
 
@@ -239,18 +259,8 @@ count, nulls, schema) stops it the same way.
   [`dp1_source_to_bronze.py`
   L45-L46](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp1_source_to_bronze.py#L45-L46)),
   so only a manual load next to a run hits it.
-- One lakeFS server, metadata in the Docker volume `lakefs_data`, no high availability. Losing the volume
-  (`docker compose down -v`, a Docker Desktop reset) breaks `bronze.raw_transactions`: the objects stay in SeaweedFS,
-  but exports appended through lakeFS have generated names in `s3://lakefs-data` that only the metadata maps back, so
-  silver, DP2 and Trino fail. To recover:
-  1. Delete the leftover `s3://lakefs-data/bronze/` prefix.
-  2. Run [`init_lakefs.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/init_lakefs.py)
-     again; it imports the table as it was at the import (exports up to 2026-11-04).
-  3. Rerun DP1 for every later business day; the export files are still in `core-banking-export`.
-
-  lakeFS can also dump and restore a repository's refs (`lakectl refs-dump` and `refs-restore`), not set up here.
-- Trino's `delta.bronze.raw_transactions` no longer works (that catalog cannot reach the bucket `bronze`); use
-  `lakefs.bronze.raw_transactions`.
+- One lakeFS server with its metadata in the Docker volume `lakefs_data`, and no high availability. Losing the volume
+  breaks `bronze.raw_transactions` ([Gotchas](#gotchas)).
 - The path pattern renames datasets, not jobs: the Spark job of `ingest_exports` is still named after its branch, so
   DataHub gets one more Spark job entity per DP1 run. Lineage stays connected through the dataset and the Airflow
   tasks.

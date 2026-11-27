@@ -4,8 +4,6 @@ One row per card and day L on which the card had activity (a settled transaction
 windows ending at L (L included) and event_timestamp = L + 1 day 00:00: the nightly run after day L writes it, and
 from then on it is the card's latest value. A point-in-time join for a payment on day D therefore sees the row of
 the card's last active day before D, exactly the row the online store holds when the payment is scored.
-(Layer 2 found the earlier layout, one row on each *payment* day D with windows ending at D-1, gave training a
-row that only existed because of the payment being scored: serving never has it. Same values, different rows.)
 Same-day activity is the stream features' job (Flink, 1 hour).
 
   txn_count_30d, distinct_merchants_30d         settled transactions in the 30 days up to L
@@ -70,15 +68,15 @@ def build(spark: SparkSession):
         .withColumn("stats_ts", F.col("event_timestamp"))   # as a feature: Layer 2 derives days_since_last_active
         .withColumn("created", F.current_timestamp())
         .drop("d"))
-    # ponytail: full rebuild (~7.6M rows); incremental for Airflow = recompute the new days from 180 days of history
+    # Full rebuild (~7.6M rows). An incremental Airflow run would recompute only the new days, from 180 days of history.
     feats.write.format("delta").mode("overwrite").option("overwriteSchema", "true").save(PATH)
     spark.sql(f"CREATE TABLE IF NOT EXISTS {TABLE} USING DELTA LOCATION '{PATH}'")
 
 
 def check(spark: SparkSession) -> None:
-    """Re-compute SAMPLE random rows straight from the fact with a plain date filter over [E - 30, E - 1], E the
-    row's event day, for the 30-day count, the distinct merchants and the 180-day disputes; any difference means those
-    windows include day E or later (leakage) or miss a day. The 90-day features use the same window code."""
+    """Re-compute SAMPLE random rows straight from the fact with a plain date filter, where E is the row's event day.
+    The 30-day count and the distinct merchants use [E - 30, E - 1], the disputes [E - 180, E - 1]. Any difference
+    means those windows include day E or later (leakage) or miss a day. The 90-day features use the same window code."""
     f = spark.table(TABLE).orderBy(F.rand(1)).limit(SAMPLE).withColumn("d", F.to_date("event_timestamp"))
     fact = spark.table("gold.fact_transaction")
     t = fact.select("card_id", F.to_date("txn_ts").alias("td"), "merchant_id")

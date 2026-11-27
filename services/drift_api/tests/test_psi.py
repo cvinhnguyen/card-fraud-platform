@@ -41,7 +41,8 @@ def test_shifted_distribution_is_major():
 
 
 @pytest.mark.parametrize("ref, live, expected", [
-    ({"0": 0.5, "1": 0.5}, {"0": 80, "1": 20}, 0.3 * math.log(1.6) + 0.3 * math.log(2.5)),   # the docs example, 0.416
+    # 0.416, the example in docs/operations/testing.md
+    ({"0": 0.5, "1": 0.5}, {"0": 80, "1": 20}, 0.3 * math.log(1.6) + 0.3 * math.log(2.5)),
     ({"0": 0.5, "1": 0.5}, {"0": 10}, 0.5 * math.log(2) + (EPS - 0.5) * math.log(EPS / 0.5)),   # a bin empty live
     ({"0": 1.0}, {"0": 5, MISSING: 5}, -0.5 * math.log(0.5) + (0.5 - EPS) * math.log(0.5 / EPS)),   # a bin new live
 ])

@@ -1,5 +1,6 @@
-# dbt artifacts of the last DP2 run: model descriptions, column docs, model lineage, and the dbt test results
-# (shown as assertions next to the GE ones). target_platform hive = the same table URNs OpenLineage reports.
+# dbt artifacts of the last DP2 gold run (silver to gold): model descriptions, column docs, model lineage, and the dbt
+# test results (shown as assertions next to the Great Expectations ones). target_platform hive gives the same table
+# URNs that OpenLineage reports.
 source:
   type: dbt
   config:

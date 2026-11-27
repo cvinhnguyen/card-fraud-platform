@@ -1,10 +1,11 @@
 # The 100 GB run
 
 A skewed join or a dedup that takes seconds on the 1 GB dataset can fail or crawl at bank scale, so the course asks
-for at least 100 GB of offline source data. At 100 GB the sort-merge merchant join runs out of memory while broadcast
-finishes in 48 min (AQE 113 min, salting 151 min). Batched dedup with a broadcast of the duplicated ids takes about
-2.4 hours (extrapolated from 20 dates) against ~4 days first estimated. The 100 GB dataset is a separate run of the
-same generator code; everything else runs on the ~1 GB dataset.
+for at least 100 GB of offline source data. At 100 GB the sort-merge merchant join runs out of memory, while a
+broadcast join finishes in 48 min, adaptive query execution (AQE) in 113 min and salting in 151 min. Batched dedup
+with a broadcast of the duplicated ids takes about 2.4 hours (extrapolated from 20 dates), where the first estimate
+was about 4 days. The 100 GB dataset is a separate run of the same generator code; everything else runs on the ~1 GB
+dataset.
 
 | | |
 |---|---|
@@ -26,8 +27,8 @@ same generator code; everything else runs on the ~1 GB dataset.
 
 1. `generate_scale.py` writes 4.05 billion transactions plus 2% duplicates straight to S3, in parallel by day and
    chunk ([The 100 GB dataset](#the-100-gb-dataset)).
-2. The skew benchmark joins `merchant_id` and `amount_vnd` of the raw export with the merchants four ways (sort-merge
-   baseline, salting, AQE (adaptive query execution), broadcast), once each ([Skew join benchmark](#skew-join-benchmark)).
+2. The skew benchmark joins `merchant_id` and `amount_vnd` of the raw export with the merchants four ways, once each:
+   sort-merge baseline, salting, AQE and broadcast ([Skew join benchmark](#skew-join-benchmark)).
 3. The dedup compares the `build_silver.py` window with a variant that sorts only the 2% duplicated ids, globally and
    in batches, on a 20-date slice ([Dedup at scale](#dedup-at-scale)).
 
@@ -68,7 +69,7 @@ config.
 | Silver | `silver.stg_transactions` | the skew benchmark reads the raw export; the dedup was measured on a 20-date slice (below) |
 
 The same functions give the same problems as the 1 GB data: merchant skew (top 10 merchants = 70% of rows), city skew
-(HCMC 60%), cross-border payments, old province names after 2025-07-01, 2% export duplicates, and the auth columns
+(Ho Chi Minh City 60%), cross-border payments, old province names after 2025-07-01, 2% export duplicates, and the auth columns
 from 2024-07-01 (schema evolution).
 
 The export was deleted to free the disk. The Spark History Server (profile `batch`, port 18080) keeps the event logs
@@ -96,7 +97,7 @@ spilled full rows. All of it would take about 4 days, with shuffle files + outpu
 
 The benchmark reads only `merchant_id` + `amount_vnd` of the raw export (column pruning: 2 of the 13 column chunks
 per row group); the 2% duplicates do not change which merchant is hot. Shuffle files are zstd-compressed and cleaned
-every 5 minutes, and a watcher stops the job below 25 GB of free disk.
+every 5 minutes, and a watcher (a one-off script, not in the repo) stops the job below 25 GB of free disk.
 
 The job reuses the 1 GB code
 ([`pipelines/spark/skew_join.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/skew_join.py))
@@ -133,8 +134,7 @@ Setup: 4,131,056,674 rows (4.05B + 2% duplicates), biggest merchant 23.9% of all
   (slowest 26 s vs median 20 s), and the time is the scan.
 - AQE needs no code change: it split the hot partitions and merged the small ones. The slowest task is still 5x
   the median, but nothing runs out of memory.
-- Salting costs the most: a salt column on every row, the merchant table copied 32 times, and code that knows
-  which keys are hot.
+- Salting costs the most: a salt column on every row and the merchant table copied 32 times.
 
 The 1 GB benchmark ([spark_optimization.md](spark_optimization.md): baseline 51 s, salting 46 s, AQE 38 s, broadcast
 24 s) has the same order, with the baseline only 2x slower than broadcast.
@@ -185,7 +185,9 @@ and `--every` only drops days ([`generator/generate_scale.py` L109](https://gith
 | Method | window, broadcast | Window is `row_number()` over `transaction_id` (the `build_silver.py` code), which shuffles and sorts every row with every column. Broadcast runs the window on the 2% duplicated ids only (code below). |
 
 Batching is correct because a duplicate comes from re-running one nightly export, so both copies share an
-`export_date`. DP2 (bronze to silver and gold) relies on this every night when it dedups only the new export dates.
+`export_date`. DP2 (bronze to silver and gold) also dedups only the new export dates each night, and its MERGE on
+`transaction_id` catches an id that a later export repeats
+([`pipelines/spark/build_silver.py` L83-L91](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/build_silver.py#L83-L91)).
 
 The two methods
 ([`pipelines/spark/scale_dedup.py` L38-L47](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/scale_dedup.py#L38-L47)):
@@ -224,9 +226,9 @@ One 2 GB executor, 8 cores, Docker disk on the SSD; one run each. Bold marks the
 - A 16 MB AQE target halves the spill and makes the global window job 13% faster. The default 64 MB of compressed
   data unpacks to more than one task's share of a 2 GB executor for 8 cores, so every sort spills.
 - Broadcast is 28% faster than the default window job; its only shuffle finds the duplicated ids.
-- On 2 GB global beats batched slightly (each batch pays its own Spark jobs, file listing and Delta commit), but it
-  cannot scale: at 100 GB it shuffles the whole dataset, and ~81M duplicated ids (2% of 4.1B) are too many to
-  broadcast to a 2 GB executor.
+- On the 2 GB slice, global is slightly faster than batched, because each batch pays for its own Spark jobs, file
+  listing and Delta commit. Global cannot scale: at 100 GB it shuffles the whole dataset, and ~81M duplicated ids (2%
+  of 4.1B) are too many to broadcast to a 2 GB executor.
 - Batched broadcast barely spills, broadcasts one batch's ids, and grows linearly: 116 s for 10 dates and 201 s for
   20, about 31 s fixed plus 8.5 s per date. Five dates per batch were no faster and spilled again.
 
@@ -245,7 +247,7 @@ The first row in the History Server (run of 2026-10-20 09:30, query 1, 4.0 min):
   after 8.6 min). `skew_join.configure` set the target partition size equal to the skew threshold
   ([`pipelines/spark/skew_join.py` L46](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/skew_join.py#L46)),
   right at 1 GB where both are 8 MB, but at 100 GB each task aimed at 256 MB instead of Spark's default 64 MB. The
-  results table uses Spark's defaults. That attempt's broadcast failed only because the OOM had broken the executor.
+  results table uses Spark's defaults. That attempt's broadcast failed only because the out-of-memory error had broken the executor.
 
 ## Limits
 

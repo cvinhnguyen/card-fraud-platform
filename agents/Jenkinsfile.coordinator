@@ -1,7 +1,8 @@
-// CD of the coordinator: its system prompt comes from Langfuse (label production), helm deploys release
-// card-support-coordinator, and an A2A smoke test calls it the way a client does (public route, support-app key);
-// the answer needs both data agents. Runs after the data agents' pipeline, when agents/ changed, by hand, or every
-// 15 min when a new coordinator prompt version was promoted to production in Langfuse.
+// Deploy pipeline of the coordinator. Its system prompt comes from Langfuse (label production), and helm deploys
+// release card-support-coordinator. An A2A smoke test then calls it the way a client does (public route, support-app
+// key); the answer needs both data agents.
+// Runs after the data agents' pipeline, when agents/ changed, by hand, or when a new coordinator prompt version was
+// promoted to production in Langfuse (checked every 15 min).
 pipeline {
   agent any
   options {

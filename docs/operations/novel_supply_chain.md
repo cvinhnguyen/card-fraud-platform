@@ -3,9 +3,9 @@
 The rest of the platform checks who calls what (gateway API keys, NetworkPolicies, Vault); this checks what runs.
 The MCP (Model Context Protocol) servers' pipeline, like the model server's, signs every image with a key only CI
 holds ([cosign](https://github.com/sigstore/cosign)). A [Kyverno](https://kyverno.io) admission policy refuses a Pod
-in `card-support` unless its image comes from GHCR (`ghcr.io/cvinhnguyen`) with a valid signature, and pins it to the
-verified digest. Not covered in the EDAI course: software supply-chain security (image signing and signature
-verification at admission).
+in `card-support` unless its image comes from GHCR (GitHub Container Registry, `ghcr.io/cvinhnguyen`) with a valid
+signature, and pins it to the verified digest. The EDAI course does not cover software supply-chain security (signing
+images and checking them at admission).
 
 | | |
 |---|---|
@@ -40,11 +40,13 @@ flowchart LR
 
 1. The pipeline pushes the image to GHCR and signs its digest; the signature sits next to the image
    ([Pieces](#pieces)).
-2. The public key, in the repo, is written into a Kyverno policy on `card-support`.
+2. The public key, in the repo, is written into a Kyverno policy on `card-support` ([Pieces](#pieces)).
 3. A new Pod there must use the platform registry and a signature that verifies; any other image is refused
    ([Admission](#admission)).
-4. Kyverno replaces the tag with the verified digest, so the Pod runs exactly the checked bytes even if the tag moves.
-5. CI signs before it deploys; the policy is the second line, for anything that bypasses the pipeline.
+4. Kyverno replaces the tag with the verified digest, so the Pod runs exactly the checked bytes even if the tag moves
+   ([Admission](#admission)).
+5. CI signs before it deploys; the policy is the second line, for anything that bypasses the pipeline
+   ([Proof](#proof)).
 
 ## Run it
 
@@ -229,5 +231,5 @@ the digest CI signed in step 1:
 - The code packages are public; a bank would keep them private, as `fraud-predictor` (the model) already is.
 - `kyverno.io/v1 ClusterPolicy` is deprecated in Kyverno 1.19 for `ImageValidatingPolicy` (CEL, the Common Expression
   Language); it still enforces, and the migration rewrites this one file.
-- The agents run kagent's published images, not ours to sign; Kyverno could verify them against the kagent project's
-  keys the same way.
+- The agents run images the kagent project publishes, which our CI does not sign; Kyverno could verify them against
+  the kagent project's keys the same way.

@@ -6,10 +6,10 @@ own `ds` and reads the last committed Delta version of silver.
 
 | Task | What it does |
 |---|---|
-| `dbt_build` | dbt-spark (session target: its own Spark session, pool `spark`): dims, SCD2 `dim_customer`, incremental `fact_transaction`, and the dbt tests (unique, not_null, relationships fact -> dims, reconciliation with silver) |
+| `dbt_build` | dbt-spark (session target: its own Spark session, pool `spark`): dims, `dim_customer` as SCD2 (slowly changing dimension type 2: one row per customer version), incremental `fact_transaction`, and the dbt tests (unique, not_null, relationships fact -> dims, reconciliation with silver) |
 | `dbt_docs` | `dbt docs generate`: manifest + catalog for dbt docs and DataHub |
 | `build_labels` | Spark: `gold.label_transaction` as of the business day (new transactions + labels flipped by disputes reported since the last run) |
-| `validate_dp2_gold` | GE on the fact rows of this export, `dim_customer`, and the labels written as of the business day |
+| `validate_dp2_gold` | Great Expectations (GE) on the fact rows of this export, `dim_customer`, and the labels written as of the business day |
 | `publish_gold` | Airflow dataset event `lakehouse://gold`: gold has a new checked version (starts `dp3_gold_to_features`) |
 """
 from datetime import datetime
