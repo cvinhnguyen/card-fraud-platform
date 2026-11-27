@@ -6,12 +6,12 @@ Q4_K_M on the host's GTX 1070, an 8 GB Pascal GPU that vLLM does not support. It
 speed without memory growth, and adds speculative decoding with n-grams from the prompt, which raises decode speed by
 46 %. The agents reach the server through
 agentgateway, the llm-d router and the InferencePool `qwen3-8b`, installed by
-[`infra/k8s/llm-platform.sh`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/llm-platform.sh)
+[`infra/k8s/llm-platform.sh`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/k8s/llm-platform.sh)
 ([llm_platform.md](llm_platform.md)).
 
 | | |
 |---|---|
-| Code | [`infra/benchmark/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/benchmark) |
+| Code | [`infra/benchmark/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/benchmark) |
 | Runs on | load generator: Docker container `fraud/inference-perf:0.7.0` on the `kind` network; llama.cpp as a host process (`:8085`) |
 | Reads | speculative decoding run: the eval questions (`agents/eval/dataset.jsonl`) and their bank documents (`generator/knowledge/`) |
 | Writes | `infra/benchmark/results/<run>/` (inference-perf reports, next to the host sampler's `memory.csv`), `infra/benchmark/results/spec-<name>.json`, `docs/images/llm_benchmark.png` |
@@ -53,27 +53,27 @@ LLM_URL=http://127.0.0.1:8085 LLM_API_KEY=... python infra/benchmark/spec_decodi
 The key reaches the host only inside the config copy that inference-perf keeps with its reports, and `run.sh` deletes
 that copy right after copying the reports out
 ([`infra/benchmark/run.sh`
-L22-L27](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/benchmark/run.sh#L22-L27)).
+L23-L29](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/benchmark/run.sh#L23-L29)).
 
 ## Setup
 
 The harness is in
-[`infra/benchmark/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/benchmark).
+[`infra/benchmark/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/benchmark).
 
 | Part | Setting |
 |---|---|
-| Load generator | [`inference-perf`](https://github.com/kubernetes-sigs/inference-perf) 0.7.0, which llm-d's own benchmark CLI drives; `Dockerfile` installs the PyPI release, since the published image is tagged only by commit and its `uvloop` dependency does not install on Windows ([`infra/benchmark/Dockerfile` L3-L6](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/benchmark/Dockerfile#L3-L6)) |
-| Workload | [`infra/benchmark/agentic.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/benchmark/agentic.yaml): 3 groups, one per agent, each with its own shared 1,500-token system prompt, then a 100-token question and exactly 150 output tokens (`ignore_eos`) |
+| Load generator | [`inference-perf`](https://github.com/kubernetes-sigs/inference-perf) 0.7.0, which llm-d's own benchmark CLI drives; `Dockerfile` installs the PyPI release, since the published image is tagged only by commit and its `uvloop` dependency does not install on Windows ([`infra/benchmark/Dockerfile` L3-L6](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/benchmark/Dockerfile#L3-L6)) |
+| Workload | [`infra/benchmark/agentic.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/benchmark/agentic.yaml): 3 groups, one per agent, each with its own shared 1,500-token system prompt, then a 100-token question and exactly 150 output tokens (`ignore_eos`) |
 | Where the sizes come from | llama.cpp's counters on real agent traffic: 79 % of prompt tokens were prefix-cache hits, the longest prompt 1.8k tokens |
 | Load | closed loop, 1, 2 and 4 requests in flight (12, 16 and 24 requests), as each agent replica waits for its answer |
 | Memory | a separate sampler on the Windows host, not in the repo, writes one row every 5 s to `results/<run>/memory.csv` (columns `time, free_mb, llama_private_mb, llama_ws_mb, vram_mb`); `run.sh` keeps that file when it replaces a run's reports |
-| Prefix-cache share | llama.cpp's per-request `cached_tokens` ("cached" in inference-perf), which `summarize.py` divides by the prompt tokens ([`infra/benchmark/summarize.py` L13-L14](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/benchmark/summarize.py#L13-L14)) |
+| Prefix-cache share | llama.cpp's per-request `cached_tokens` ("cached" in inference-perf), which `summarize.py` divides by the prompt tokens ([`infra/benchmark/summarize.py` L13-L14](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/benchmark/summarize.py#L13-L14)) |
 | Server state | a freshly started llama-server per run (empty caches) |
 | Target | straight to llama.cpp, so the numbers are the model server's ([Limits](#limits)) |
 
 The workload part of the config
 ([`infra/benchmark/agentic.yaml`
-L17-L31](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/benchmark/agentic.yaml#L17-L31)):
+L17-L31](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/benchmark/agentic.yaml#L17-L31)):
 
 ```yaml
 data:
@@ -146,15 +146,15 @@ Agent answers quote the bank documents `search_policy` put in their context. lla
 tokens in the prompt and proposes what followed them; the model checks the draft in one forward pass, so each accepted
 token saves a decode step, with no draft model and no extra VRAM.
 
-[`infra/benchmark/spec_decoding.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/benchmark/spec_decoding.py)
+[`infra/benchmark/spec_decoding.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/benchmark/spec_decoding.py)
 sends the 20 eval questions with their document straight to llama.cpp. It runs 2 seeded passes at temperature 0.8, like
 the agents. From each answer it reads llama.cpp's `timings`: tokens drafted and accepted, and decode tokens/s. It
 scores the answers with the eval gate's `correct`, which [`infra/benchmark/spec_decoding.py`
-L18](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/benchmark/spec_decoding.py#L18)
+L20](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/benchmark/spec_decoding.py#L20)
 imports from [`agents/eval/run_eval.py`
-L51](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/agents/eval/run_eval.py#L51).
+L53](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/agents/eval/run_eval.py#L53).
 The measuring loop ([`infra/benchmark/spec_decoding.py`
-L41-L48](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/benchmark/spec_decoding.py#L41-L48)):
+L43-L50](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/benchmark/spec_decoding.py#L43-L50)):
 
 ```python
     for rep in range(REPEATS):
@@ -194,7 +194,7 @@ second model server in the InferencePool, where the llm-d router also starts to 
 - To point inference-perf at llama.cpp, use its `vllm` server type, which is its OpenAI-compatible client: it sends
   `api_key` as a bearer token, and `ignore_eos` works on llama.cpp, so every answer is exactly 150 tokens
   ([`infra/benchmark/agentic.yaml`
-  L9-L14](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/benchmark/agentic.yaml#L9-L14)).
+  L9-L14](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/benchmark/agentic.yaml#L9-L14)).
 
 ## Limits
 

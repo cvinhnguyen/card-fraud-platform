@@ -9,7 +9,7 @@ the inputs and fraud changes).
 
 | | |
 |---|---|
-| Code | [`generator/generate_drift.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/generator/generate_drift.py), [`services/drift_api/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/drift_api), [`infra/k8s/kserve-card-fraud.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/kserve-card-fraud.yaml) (payload logger, Broker, Trigger), [`ml/jobs/drift_job.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/ml/jobs/drift_job.py), [`pipelines/airflow/dags/drift_monitoring.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/drift_monitoring.py) |
+| Code | [`generator/generate_drift.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/generator/generate_drift.py), [`services/drift_api/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/services/drift_api), [`infra/k8s/kserve-card-fraud.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/k8s/kserve-card-fraud.yaml) (payload logger, Broker, Trigger), [`ml/jobs/drift_job.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/ml/jobs/drift_job.py), [`pipelines/airflow/dags/drift_monitoring.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/drift_monitoring.py) |
 | Runs on | Drift API: compose service `drift-api` (profile `ml`, port 8002), fed by Knative Eventing (event routing for Kubernetes) in kind (Kubernetes in Docker): Broker `default` receives the events and Trigger `drift-detector` forwards them, both in namespace `serving`; daily check: Airflow DAG `drift_monitoring` (compose profile `orch`); retraining: Kubeflow pipeline `train_fraud_model` in kind |
 | Reads | every request and response of InferenceService `card-fraud`, as CloudEvents (a standard event format) from the KServe payload logger; the production model's `reference_profile.json`; ground truth `s3://lakehouse/ml/ground_truth/labels.parquet`; Feast offline store |
 | Writes | `data/drift/` (generator); live histograms in Redis (`drift:<minute>:<input>`); gauges `drift_psi{input}`; MLflow experiment `card_fraud_monitoring`; KFP runs `drift-retrain-<ds>` |
@@ -60,7 +60,7 @@ Replace `<ds>` with the day to check (`YYYY-MM-DD`).
 
 The 2-year history ends on 2026-10-15; the generator continues the same world (customers, cards, merchants,
 devices) by replaying `world()` with the same seeds ([`generate_drift.py`
-L33-L44](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/generator/generate_drift.py#L33-L44)).
+L36-L47](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/generator/generate_drift.py#L36-L47)).
 The live period runs from 2026-10-16 to 2026-11-15:
 
 | Phase | Days | Kind | What changes |
@@ -70,7 +70,7 @@ The live period runs from 2026-10-16 to 2026-11-15:
 | `sale_season` | 2026-11-09 to 2026-11-12 (the 11/11 shopping festival) | data drift | volume x2, online merchants' weight x2, amounts x1.6: the inputs move, fraud behaviour does not |
 
 The `drift:` block of `generator/config.yaml` defines it all
-([config.yaml L97-L112](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/generator/config.yaml#L97-L112)):
+([config.yaml L99-L114](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/generator/config.yaml#L99-L114)):
 
 ```yaml
 drift:                           # Layer 2: live period after the training data (generator/generate_drift.py)
@@ -92,7 +92,7 @@ drift:                           # Layer 2: live period after the training data 
 ```
 
 Outputs in `data/drift/`
-([`generate_drift.py` L8-L13](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/generator/generate_drift.py#L8-L13)):
+([`generate_drift.py` L9-L16](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/generator/generate_drift.py#L9-L16)):
 
 - the authorization stream, with retries and late events like the history;
 - the request fields per payment;
@@ -128,7 +128,7 @@ the ecom frauds come from a known device: concept drift with no visible data dri
 ## Real-time detection (Drift API)
 
 The Drift API
-([`services/drift_api/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/drift_api))
+([`services/drift_api/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/services/drift_api))
 gets the model's inputs and outputs from the model server itself, so scoring never waits on it. This is KServe's
 standard detector setup. Only the drift detector runs here; an outlier or adversarial detector would be one more
 Trigger on the same Broker.
@@ -160,7 +160,7 @@ flowchart LR
    instance's features to the counts, and response events add each score; the two are never matched up.
 
 Endpoint rules
-([`services/drift_api/app/main.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/drift_api/app/main.py)):
+([`services/drift_api/app/main.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/services/drift_api/app/main.py)):
 
 - Instances are dicts by feature name, so order does not matter. A positional list is read in the reference
   profile's order, which `fetch_model.py` checks against the model's at release; a wrong length is rejected.
@@ -175,28 +175,28 @@ How the counts become a PSI:
 - Reference: the production model's `reference_profile.json`. It holds the validation period's decile edges and the
   row share per bin for each input and the score. A `missing` bin makes a feature that suddenly goes NULL (a broken
   join or a dead stream) drift too.
-  [`services/predictor/fetch_model.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/predictor/fetch_model.py)
+  [`services/predictor/fetch_model.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/services/predictor/fetch_model.py)
   downloads the profile next to the model. Run it before `drift-api` starts: compose bind-mounts the file
   ([`infra/docker-compose.yaml`
-  L779-L782](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/docker-compose.yaml#L779-L782)),
+  L781-L784](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/docker-compose.yaml#L781-L784)),
   and a missing file becomes an empty directory.
 - Live: one Redis hash per minute and input (`drift:<minute>:<input>`, `HINCRBY bin 1`,
   [`services/drift_api/app/store.py`
-  L24-L35](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/drift_api/app/store.py#L24-L35)).
+  L24-L35](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/services/drift_api/app/store.py#L24-L35)).
   Each hash has a TTL (time to live) of 6 h, so Redis deletes it after 6 hours. Replicas keep no state, so any
   number can count into the same buckets.
 - `GET /v1/drift` sums the last 15 minutes and computes the PSI per input,
   `sum (live% - ref%) * ln(live% / ref%)`: stable up to 0.1, moderate up to 0.25, major above 0.25. Below
   `MIN_EVENTS` (100, ~10 per decile bin) an input is `too_few_events` and cannot raise `drift`; the first live run
   reported PSI 12 and `drift: true` from 9 events
-  ([`main.py` L112-L126](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/drift_api/app/main.py#L112-L126)).
+  ([`main.py` L114-L128](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/services/drift_api/app/main.py#L114-L128)).
   Each `GET /v1/drift` also updates the gauges `drift_psi{input}`.
 - It counts what the model received and answered. When the Scoring API falls back because the model was slow, both
   events still count; when the model fails, only the request counts.
 
 The PSI of one input, with a floor `EPS = 1e-4` for empty bins
 ([`services/drift_api/app/psi.py`
-L24-L34](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/drift_api/app/psi.py#L24-L34)):
+L24-L34](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/services/drift_api/app/psi.py#L24-L34)):
 
 ```python
 def psi(reference: dict[str, float], live: dict[str, int]) -> float | None:
@@ -255,12 +255,12 @@ python ml/tools/drift_by_day.py --days 2026-10-19,2026-10-27,2026-11-03
 Scoring at 30 requests/s (one worker scores ~45/s, [serving.md](serving.md)) gave 32,017 decisions, 34 fallbacks.
 The Drift API then read them from Kafka `fraud_predictions` through a forwarder job; today it gets its events from
 the KServe payload logger. Its 15-minute window is wall-clock time, so
-[`ml/tools/drift_by_day.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/ml/tools/drift_by_day.py)
+[`ml/tools/drift_by_day.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/ml/tools/drift_by_day.py)
 regroups the decisions by payment day with the Drift API's binning and PSI code, and joins the ground truth.
 
 The replay outruns the feature path
 ([`ml/tools/replay_scoring.py`
-L5-L10](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/ml/tools/replay_scoring.py#L5-L10)):
+L5-L10](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/ml/tools/replay_scoring.py#L5-L10)):
 at 30 requests/s a day plays in ~270 s (~320x real time), so the few seconds from Kafka through Flink to Redis are
 hours of replayed time.
 A card's last authorizations are often not online yet, so the realtime `*_now` features read low and show PSI that
@@ -285,9 +285,9 @@ needs only the normal and `fraud_shift` phases, and both were replayed by then.
 
 Concept drift needs labels. Every day DAG `drift_monitoring`
 ([`drift_monitoring.py`
-L23-L48](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/drift_monitoring.py#L23-L48))
+L23-L49](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/drift_monitoring.py#L23-L49))
 runs
-[`drift_job.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/ml/jobs/drift_job.py)
+[`drift_job.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/ml/jobs/drift_job.py)
 on the last 7 days:
 
 1. It builds the window's entity rows from the ground truth, the request fields and the device, with
@@ -301,7 +301,7 @@ on the last 7 days:
 5. It branches: retrain when any PSI > 0.25 (`drift_psi_threshold`) or the PR-AUC fell more than 0.05
    (`drift_pr_auc_drop`) below the model's own test PR-AUC
    ([`drift_job.py`
-   L72-L76](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/ml/jobs/drift_job.py#L72-L76)).
+   L73-L77](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/ml/jobs/drift_job.py#L73-L77)).
    `trigger_retraining` then starts the KFP pipeline `train_fraud_model` through the KFP API, with `label_as_of` set
    to the run's day.
 
@@ -329,7 +329,7 @@ settings fixed it without changing any schedule:
 
 - `AIRFLOW__SCHEDULER__ALLOW_TRIGGER_IN_FUTURE` (compose,
   [`infra/docker-compose.yaml`
-  L61-L65](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/docker-compose.yaml#L61-L65))
+  L62-L66](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/docker-compose.yaml#L62-L66))
   let the scheduler run the *triggered* DAGs DP2, DP3 and `feast_materialize` (at the time `schedule=None`, started
   by DP1's and DP2's trigger tasks). Today it matters only for `rag_ingest`, the one DAG left with `schedule=None`.
 - The daily DAGs `dp1_source_to_bronze` and `drift_monitoring` run in-process as `airflow dags test <dag> <ds>`,
@@ -370,7 +370,7 @@ is the 2026-10-22 run); the scheduler was stopped to free memory for the KFP run
 
 The 2026-11-02 run submitted the KFP run `drift-retrain-2026-11-02` (`a7cfc35f`, `label_as_of` 2026-11-02)
 ([`drift_monitoring.py`
-L39-L58](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/drift_monitoring.py#L39-L58)).
+L39-L59](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/drift_monitoring.py#L39-L59)).
 It failed in step 2 with `OutOfMemoryError: Java heap space` (a heap tuned to the previous run's peak,
 [ml_training.md](ml_training.md#gotchas)). The resubmitted run (`ce0b680c`, same argument) completed after a KFP
 retry of its evaluate step, which failed once on MLflow's presigned URLs (same Gotchas table):
@@ -402,7 +402,7 @@ On Airflow:
   `data_interval_end` loaded folders up to ds while the validation (correctly) wanted `ds + 1`. Sensor and load now
   use `macros.ds_add(ds, 1)`, the validation's day in every kind of run
   ([`pipelines/airflow/dags/dp1_source_to_bronze.py`
-  L47-L54](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp1_source_to_bronze.py#L47-L54)).
+  L49-L56](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/dp1_source_to_bronze.py#L49-L56)).
 - `The key 'ds' in args is a part of kwargs and therefore reserved` from `trigger_retraining(host, ds)`: Airflow
   passes its context by name, so the parameter is now `label_as_of`.
 - The drift job's Spark session needs the Hive metastore up: Feast reads tables by path, but the shared
@@ -412,7 +412,7 @@ On the event feed:
 
 - Calls work but nothing is logged: NodePort 31080 points at the model's 8080 (as before the logger existed) and
   skips the agent. Point it at 9081
-  ([`infra/k8s/nodeports.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/nodeports.yaml));
+  ([`infra/k8s/nodeports.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/k8s/nodeports.yaml));
   KServe's own Service `card-fraud-predictor` moves to 9081 by itself.
 - Events minutes late, some counted twice: the first endpoint answered `{"counted": n}`, a broken reply event to the
   broker, which retried every delivery up to 10 times with a delay doubling from 0.2 s. It now answers `202`.

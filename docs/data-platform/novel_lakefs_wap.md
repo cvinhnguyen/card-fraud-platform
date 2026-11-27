@@ -16,7 +16,7 @@ in one merge ([How the result is judged](#how-the-result-is-judged)).
 
 | | |
 |---|---|
-| Code | [`init_lakefs.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/init_lakefs.py), [`pipelines/airflow/dags/common.py` L183-L228](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/common.py#L183-L228), [`pipelines/airflow/dags/dp1_source_to_bronze.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp1_source_to_bronze.py), [`infra/docker-compose.yaml` L189-L215](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/docker-compose.yaml#L189-L215) |
+| Code | [`init_lakefs.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/init_lakefs.py), [`pipelines/airflow/dags/common.py` L184-L229](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/common.py#L184-L229), [`pipelines/airflow/dags/dp1_source_to_bronze.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/dp1_source_to_bronze.py), [`infra/docker-compose.yaml` L190-L216](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/docker-compose.yaml#L190-L216) |
 | Runs on | lakeFS 1.88: compose profile `batch`, UI and API http://127.0.0.1:8001; the DP1 DAG in Airflow (profile `orch`) |
 | Reads | the nightly export in `s3://core-banking-export/transactions/export_date=<ds+1>/` |
 | Writes | `bronze.raw_transactions` in the lakeFS repository `bronze`: the run branch `dp1_<ds>`, merged into `main`; new objects in `s3://lakefs-data` |
@@ -97,30 +97,30 @@ object store.
 
 | File | What it does |
 |---|---|
-| [`docker-compose.yaml` L189-L215](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/docker-compose.yaml#L189-L215) | lakeFS 1.88 in the `batch` profile: objects in the SeaweedFS bucket `lakefs-data`, metadata in a local key-value store in the volume `lakefs_data`. `LAKEFS_EMAIL_SUBSCRIPTION_ENABLED=false` skips the first-start company e-mail form; the admin user and keys come from `infra/.env`. |
-| [`infra/conf/spark/spark-defaults.conf` L19-L24](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/conf/spark/spark-defaults.conf#L19-L24), [`infra/conf/hive/hive-site.xml` L14-L17](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/conf/hive/hive-site.xml#L14-L17) | Settings of S3A, the Hadoop S3 client that Spark and the metastore use, for the bucket `bronze` only: `s3a://bronze/<branch>/...` goes to the lakeFS S3 gateway, every other bucket to SeaweedFS, so no other read changes. |
-| [`infra/init_lakefs.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/init_lakefs.py) | Run once: creates the repository `bronze`, imports the table into `main` without copying it, protects `main` (no direct writes or commits) and points the metastore table at `s3a://bronze/main/raw_transactions`, so silver and dbt keep the table name. |
-| [`infra/conf/trino/catalog/lakefs.properties`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/conf/trino/catalog/lakefs.properties) | Trino reads the table as `lakefs.bronze.raw_transactions`; every other table stays in the catalog `delta`. |
-| [`common.py` L183-L228](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/common.py#L183-L228) | `create_branch`, `commit_branch` and `merge_to_main`: three tasks that make five lakeFS API calls, since the first and the last also delete a branch. The commit carries the Airflow run id, the merge commit also the validation results path. |
-| [`dp1_source_to_bronze.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp1_source_to_bronze.py) | The branch `dp1_<ds>`, `ingest_exports` and `validate_dp1` with `--txn-root s3a://bronze/dp1_<ds>`, and the task order: ingest, commit, validate, merge, publish bronze. |
+| [`docker-compose.yaml` L190-L216](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/docker-compose.yaml#L190-L216) | lakeFS 1.88 in the `batch` profile: objects in the SeaweedFS bucket `lakefs-data`, metadata in a local key-value store in the volume `lakefs_data`. `LAKEFS_EMAIL_SUBSCRIPTION_ENABLED=false` skips the first-start company e-mail form; the admin user and keys come from `infra/.env`. |
+| [`infra/conf/spark/spark-defaults.conf` L19-L24](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/conf/spark/spark-defaults.conf#L19-L24), [`infra/conf/hive/hive-site.xml` L14-L17](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/conf/hive/hive-site.xml#L14-L17) | Settings of S3A, the Hadoop S3 client that Spark and the metastore use, for the bucket `bronze` only: `s3a://bronze/<branch>/...` goes to the lakeFS S3 gateway, every other bucket to SeaweedFS, so no other read changes. |
+| [`infra/init_lakefs.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/init_lakefs.py) | Run once: creates the repository `bronze`, imports the table into `main` without copying it, protects `main` (no direct writes or commits) and points the metastore table at `s3a://bronze/main/raw_transactions`, so silver and dbt keep the table name. |
+| [`infra/conf/trino/catalog/lakefs.properties`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/conf/trino/catalog/lakefs.properties) | Trino reads the table as `lakefs.bronze.raw_transactions`; every other table stays in the catalog `delta`. |
+| [`common.py` L184-L229](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/common.py#L184-L229) | `create_branch`, `commit_branch` and `merge_to_main`: three tasks that make five lakeFS API calls, since the first and the last also delete a branch. The commit carries the Airflow run id, the merge commit also the validation results path. |
+| [`dp1_source_to_bronze.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/dp1_source_to_bronze.py) | The branch `dp1_<ds>`, `ingest_exports` and `validate_dp1` with `--txn-root s3a://bronze/dp1_<ds>`, and the task order: ingest, commit, validate, merge, publish bronze. |
 
 `ingest_bronze.py` refuses to append an export to `main` (`--txn-root` is required and must be a branch,
 [`pipelines/spark/ingest_bronze.py`
-L129-L131](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/ingest_bronze.py#L129-L131)),
+L130-L132](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/spark/ingest_bronze.py#L130-L132)),
 and `rewind_days.py` deletes days on a branch of its own and merges it
 ([`pipelines/spark/rewind_days.py`
-L49-L55](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/rewind_days.py#L49-L55)).
+L50-L56](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/spark/rewind_days.py#L50-L56)).
 
 Lineage needed two changes on 2026-10-25. OpenLineage sees the Spark write on the branch, but not the merge, which is
 an API call. It also named the written dataset after the branch, a new one every run. `spark-defaults.conf` now drops
 `dp1_<ds>/` from dataset names (`spark.openlineage.dataset.removePath.pattern`, [`spark-defaults.conf`
-L42-L44](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/conf/spark/spark-defaults.conf#L42-L44)).
+L42-L44](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/conf/spark/spark-defaults.conf#L42-L44)).
 
 The DP1 DAG declares the missing hop with `inlets` and `outlets`, the same way the `rag_ingest` DAG does
 ([`dp1_source_to_bronze.py`
-L39-L43](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp1_source_to_bronze.py#L39-L43),
-[dp1_source_to_bronze.py L54](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp1_source_to_bronze.py#L54),
-[dp1_source_to_bronze.py L59](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp1_source_to_bronze.py#L59)).
+L40-L45](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/dp1_source_to_bronze.py#L40-L45),
+[dp1_source_to_bronze.py L56](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/dp1_source_to_bronze.py#L56),
+[dp1_source_to_bronze.py L61](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/dp1_source_to_bronze.py#L61)).
 `ingest_exports` reads `s3 core-banking-export/transactions` and writes `s3 bronze/raw_transactions` (the
 repository). `merge_to_main` reads that and writes `hive bronze.raw_transactions`.
 
@@ -134,7 +134,7 @@ started DP2 directly; it is now `publish_bronze`.
 
 `init_lakefs.py` imported `s3://lakehouse/bronze/raw_transactions/` into `main`: 1,970 objects in 2 s, one commit,
 nothing copied ([`init_lakefs.py`
-L50-L61](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/init_lakefs.py#L50-L61)).
+L50-L61](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/init_lakefs.py#L50-L61)).
 Spark counted 8,314,171 rows through `main` and through the old path, and so did Trino's
 `lakefs.bronze.raw_transactions`.
 
@@ -156,7 +156,7 @@ To test the checks, 20 of the 8,189 rows in the export of 2026-11-06 got the car
 `card_id` (a public test number). The run for 2026-11-05 appended and committed it on
 `dp1_20261105`. The token check on `card_id`
 ([`pipelines/spark/validate.py`
-L67-L68](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/validate.py#L67-L68))
+L69-L70](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/spark/validate.py#L69-L70))
 failed, so `validate_dp1` failed and `merge_to_main` and `trigger_dp2` never ran:
 
 ![Airflow: run 2026-11-05 of dp1_source_to_bronze, before trigger_dp2 was replaced by publish_bronze; create_branch, ingest_exports and commit_branch succeeded, validate_dp1 failed, merge_to_main and trigger_dp2 upstream_failed](../images/wap_airflow_blocked.png)
@@ -183,7 +183,7 @@ export with the 20 (masked in the query):
 The source team delivers the export again (here: the original file put back) and the run is restarted.
 `create_branch` replaces `dp1_20261105` with a fresh branch from `main`
 ([`common.py`
-L203-L208](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/common.py#L203-L208)),
+L204-L209](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/common.py#L204-L209)),
 and the run commits (`69715bd2`), passes 45 of 45 checks, merges and starts DP2 through `trigger_dp2`:
 
 ![Airflow: the rerun of 2026-11-05, before trigger_dp2 was replaced by publish_bronze; every task succeeded, merge_to_main and trigger_dp2 included](../images/wap_airflow_published.png)
@@ -235,7 +235,7 @@ count, nulls, schema) stops it the same way.
   Desktop reset), and silver, DP2 and Trino fail. The objects stay in SeaweedFS, but exports appended through lakeFS
   have generated names in `s3://lakefs-data` that only the lakeFS metadata maps back. To recover:
   1. Delete the leftover `s3://lakefs-data/bronze/` prefix.
-  2. Run [`init_lakefs.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/init_lakefs.py)
+  2. Run [`init_lakefs.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/init_lakefs.py)
      again; it imports the table as it was at the import (exports up to 2026-11-04).
   3. Rerun DP1 for every later business day; the export files are still in `core-banking-export`.
 
@@ -257,7 +257,7 @@ count, nulls, schema) stops it the same way.
 - Two branches appending to the same Delta table write the same log file name and conflict on merge. DP1 runs one
   day at a time (`max_active_runs=1`,
   [`dp1_source_to_bronze.py`
-  L45-L46](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp1_source_to_bronze.py#L45-L46)),
+  L47-L48](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/dp1_source_to_bronze.py#L47-L48)),
   so only a manual load next to a run hits it.
 - One lakeFS server with its metadata in the Docker volume `lakefs_data`, and no high availability. Losing the volume
   breaks `bronze.raw_transactions` ([Gotchas](#gotchas)).

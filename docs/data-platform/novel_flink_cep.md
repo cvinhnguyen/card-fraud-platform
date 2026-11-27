@@ -15,7 +15,7 @@ In [the run of 2026-10-24](#the-run-of-2026-10-24-step-by-step) on a held-out wi
 
 | | |
 |---|---|
-| Code | [`pipelines/flink/ato_cep.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/flink/ato_cep.py), [`pipelines/flink/check_ato_cep.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/flink/check_ato_cep.py) |
+| Code | [`pipelines/flink/ato_cep.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/flink/ato_cep.py), [`pipelines/flink/check_ato_cep.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/flink/check_ato_cep.py) |
 | Runs on | compose profile `stream` (the Flink session cluster of [flink_jobs.md](flink_jobs.md)) |
 | Reads | Kafka `app_events_replay` |
 | Writes | Kafka `ato_alerts_cep` |
@@ -48,9 +48,9 @@ flowchart LR
 1. 15% of the app's events reach Kafka after the next event of their session, because the phone uploads in parallel
    ([data_characteristics.md](data_characteristics.md#app_events)).
 2. A Flink SQL table reads the topic with `event_ts` as event time and a 30 s watermark, since the app delays an event
-   by 20 s at most ([ato_cep.py L50](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/flink/ato_cep.py#L50)).
+   by 20 s at most ([ato_cep.py L51](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/flink/ato_cep.py#L51)).
    The `MATCH_RECOGNIZE` operator sorts each session by event time, so it needs no hand-written buffer or timer
-   ([ato_cep.py L65-L71](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/flink/ato_cep.py#L65-L71)).
+   ([ato_cep.py L66-L72](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/flink/ato_cep.py#L66-L72)).
 3. Three `MATCH_RECOGNIZE` patterns, `takeover`, `blocked_takeover` and `split_transfers`, run over each session as
    one statement set, so Kafka is read once; every match is one alert ([The three patterns](#the-three-patterns)).
 4. Each alert is one JSON message in `ato_alerts_cep`. The check script compares them with a pandas implementation of
@@ -77,14 +77,14 @@ scan for a new device, for any transfer of 10M VND (Vietnamese dong) or more, an
 and malware driving the victim's own phone skips the password reset: it adds a payee and splits the money into
 transfers just below 10M.
 
-[`pipelines/flink/ato_sequence.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/flink/ato_sequence.py)
+[`pipelines/flink/ato_sequence.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/flink/ato_sequence.py)
 ([flink_jobs.md](flink_jobs.md#out-of-order-app-events)) codes one sequence (password reset, add payee, transfer) as a
 state machine with its own event-time buffer and timers. On the replays below it flags 10 and 8 takeover sessions out
 of about 1,340. It is slow because every event passes through a Python operator.
 
 ## The three patterns
 
-[`ato_cep.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/flink/ato_cep.py)
+[`ato_cep.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/flink/ato_cep.py)
 runs three patterns in one job, each written like a regular expression over a session's rows in event time:
 
 | Pattern | Sequence in one session | Takeover it describes |
@@ -94,7 +94,7 @@ runs three patterns in one job, each written like a regular expression over a se
 | `split_transfers` | `add_payee`, then two transfers of 9,000,000 to 9,999,999 VND to that payee, within 30 minutes | remote control of the victim's phone: no reset, no new device, amounts under the 10M check |
 
 The patterns ([`ato_cep.py`
-L20-L39](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/flink/ato_cep.py#L20-L39);
+L21-L40](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/flink/ato_cep.py#L21-L40);
 `X*?` and `Y*?` let any other events sit in between):
 
 ```python
@@ -122,9 +122,9 @@ PATTERNS = {
 
 Each pattern becomes `INSERT INTO ato_alerts_cep SELECT ... FROM app_events MATCH_RECOGNIZE (PARTITION BY session_id
 ORDER BY ts ...)` in one statement set
-([ato_cep.py L65-L71](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/flink/ato_cep.py#L65-L71)),
+([ato_cep.py L66-L72](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/flink/ato_cep.py#L66-L72)),
 reading a source table with `event_ts` as event time and the 30 s watermark
-([ato_cep.py L50](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/flink/ato_cep.py#L50)).
+([ato_cep.py L51](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/flink/ato_cep.py#L51)).
 
 ## The run of 2026-10-24, step by step
 
@@ -159,12 +159,12 @@ Counts per pattern and the first alert of each:
 
 ### 4. Checked against the rule definitions and the truth
 
-[`check_ato_cep.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/flink/check_ato_cep.py)
+[`check_ato_cep.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/flink/check_ato_cep.py)
 loads the replay, runs both jobs and compares their alerts with:
 
 - the sessions each rule should flag, recomputed with pandas from the Parquet files in event time (an independent
   implementation of the same definitions,
-  [check_ato_cep.py L26-L48](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/flink/check_ato_cep.py#L26-L48));
+  [check_ato_cep.py L26-L48](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/flink/check_ato_cep.py#L26-L48));
 - the generator's list of takeover sessions (`new_device`, `remote_access`).
 
 The run on the held-out window (2026-03-01 to 2026-05-03):
