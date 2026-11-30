@@ -1,16 +1,19 @@
 """Layer 2: a live period after the training data, with the data drift and concept drift set in config.yaml `drift`.
 
-Same customers, cards, merchants and phones as generate.py (its setup is replayed with the same seed), then the
-days of `drift.start .. drift.end` with their own random streams, each day under the drift phases covering it:
+It reuses the customers, cards, merchants and phones of generate.py by replaying its setup with the same seed.
+The live days `drift.start .. drift.end` use random streams of their own, and each day runs under every drift
+phase that covers it:
   sale_season   11/11 festival: more payments, more of them online, larger amounts        (data drift)
   fraud_shift   fraud rings move to large night-time payments from the victim's own phone (concept drift: the
                 "new device" signal the model leans on fades, so recall drops while inputs barely move)
 Writes under data/drift/ (gitignored):
   stream/card_authorizations/auth_date=D/   live authorizations   -> producer.py --stream-dir data/drift/stream
-  requests/auth_date=D/                     what the switch sends to the scoring API (ml/tools/replay_scoring.py)
+  requests/auth_date=D/                     what the card authorization switch sends to the scoring API
+                                            (ml/tools/replay_scoring.py)
   labels/labels.parquet                     ground truth, 2 columns: transaction_id, is_fraud (--upload: to
                                             s3://lakehouse/ml/ground_truth/, read by the drift DAG)
-  core-banking-export/transactions/export_date=D+1/   nightly exports (--upload: to S3, so DP1-DP3 continue)
+  core-banking-export/transactions/export_date=D+1/   nightly exports (--upload: to S3, so the batch pipelines
+                                                      DP1 to DP3, source to features, keep running)
 
 Usage: python generator/generate_drift.py [--upload]
 """
@@ -45,7 +48,8 @@ def world(cfg: dict):
 
 
 def day_settings(cfg: dict, day: pd.Timestamp) -> tuple[dict, dict, list[str]]:
-    """The day's config (fraud rate / risk weights overridden) and knobs of every phase covering the day."""
+    """The day's config (fraud rate and risk weights overridden), the settings of every phase covering the day,
+    and the names of those phases."""
     c, knobs, names = copy.deepcopy(cfg), {}, []
     for ph in cfg["drift"]["phases"]:
         if pd.Timestamp(ph["from"]) <= day <= pd.Timestamp(ph.get("to", cfg["drift"]["end"])):

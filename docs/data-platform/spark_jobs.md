@@ -1,6 +1,6 @@
 # Spark jobs
 
-The Spark jobs of Layer 1 (data platform) turn other departments' source data into clean, modelled tables and
+The Spark jobs of Layer 1 (data platform) turn other departments' source data into clean, modeled tables and
 features, one lakehouse zone at a time. The data arrives dirty: a re-run export leaves duplicate
 transactions, provinces were renamed in 2025, columns were added in 2024, and fraud labels arrive weeks after the
 payment. The stack is Spark 4.1.3 standalone (1 master, 1 worker with 8 cores / 3 GB), Delta Lake 4.4.1, Hive
@@ -8,27 +8,27 @@ Metastore 3.1.3 and Trino 484.
 
 | | |
 |---|---|
-| Code | [`pipelines/spark/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark), [`pipelines/dbt/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/dbt) |
-| Runs on | compose profile `batch` (jobs run inside the `spark-master` container); dbt through the Spark Thrift Server, compose profile `dbt`, port 10000 |
+| Code | [`pipelines/spark/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/edbe2a6/pipelines/spark), [`pipelines/dbt/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/edbe2a6/pipelines/dbt) |
+| Runs on | compose profile `batch`. By hand, the jobs run inside the `spark-master` container and dbt goes through the Spark Thrift Server (compose profile `dbt`, port 10000). In Airflow, the drivers run in the scheduler and dbt opens its own Spark session (target `session`) |
 | Reads | Postgres `core_banking` (6 tables, JDBC), the export bucket `s3a://core-banking-export/transactions/`, Flink's landing files in `s3a://lakehouse/landing/card_authorizations/` |
 | Writes | Delta tables `bronze.*`, `silver.*` and `gold.*` under `s3a://lakehouse/`; `bronze.raw_transactions` in the lakeFS repository `bronze` |
 | Related | [dbt_gold.md](dbt_gold.md), [spark_optimization.md](../performance/spark_optimization.md), [novel_lakefs_wap.md](novel_lakefs_wap.md), [airflow.md](airflow.md) |
 
 ## Where it fits
 
-- Airflow runs the jobs as tasks of the course pipelines DP1, DP2 and DP3 ([airflow.md](airflow.md)).
-- The batch row of Layer 1 in the platform overview
-  ([architecture.md](../architecture.md#layer-1-the-data-platform-top-band)), the B arrows in the system diagram
-  ([numbered arrows](../architecture.md#numbered-arrows)).
+- Airflow runs the jobs as tasks of the course's data pipelines DP1, DP2 and DP3 ([airflow.md](airflow.md)).
+- This is the batch row of Layer 1 in [architecture.md](../architecture.md#layer-1-the-data-platform-top-band), and
+  the B arrows in [architecture.md, numbered arrows](../architecture.md#numbered-arrows).
 - Trino and analysts read every zone; Layer 2 reads the labels and the features
   ([ml_training.md](../ml-platform/ml_training.md), [feature_store.md](../ml-platform/feature_store.md)).
-- Each job reads one zone and writes the next:
+
+Each job reads one zone and writes the next:
 
 | Pipeline | Job | Reads | Writes |
 |---|---|---|---|
 | DP1, ingest to bronze (DAG `dp1_source_to_bronze`) | `ingest_bronze.py` | Postgres `core_banking`, the nightly export, Flink's landing files | `bronze.raw_*`, unchanged |
 | DP2, bronze to silver (DAG `dp2_bronze_to_silver`) | `build_silver.py` | bronze | `silver.stg_*`, cleaned |
-| DP2, silver to gold (DAG `dp2_silver_to_gold`) | dbt (`pipelines/dbt/`) | silver | gold `dim_*` and `fact_*` |
+| DP2, silver to gold (DAG `dp2_silver_to_gold`) | dbt (`pipelines/dbt/`) | silver; `raw_cards`, `raw_accounts`, `raw_merchants` from bronze | gold `dim_*` and `fact_*` |
 | DP2, silver to gold | `build_labels.py` | `silver.stg_transactions`; disputes, cards, accounts from bronze | `gold.label_transaction`, labels as known on each date |
 | DP3, gold to features (DAG `dp3_gold_to_features`) | `build_features.py` | `gold.fact_transaction`; disputes from bronze | `gold.feat_card_txn_stats_daily`, the Feast offline store |
 
@@ -38,12 +38,13 @@ Metastore 3.1.3 and Trino 484.
    where each row came, so any later step can be rebuilt from it ([DP1](#dp1-source-to-bronze)).
 2. Silver fixes the known problems once: one row per transaction, the 34 current province units, `auth_method` for
    rows from before the column existed ([DP2: bronze to silver](#dp2-bronze-to-silver)).
-3. Gold is a dbt star schema with customer history as SCD2 (every version, with valid-from and valid-to dates), plus
-   a labels table of what was known on each day, as labels arrive days to weeks late ([gold](#dp2-gold-with-dbt-spark), [labels](#dp2-labels-with-label-delay)).
+3. Gold is a dbt star schema, a fact table of transactions joined to its dimension tables, with customer history kept
+   as SCD2: every version, with valid-from and valid-to dates. A labels table holds what was known on each day, as
+   labels arrive days to weeks late ([gold](#dp2-gold-with-dbt-spark), [labels](#dp2-labels-with-label-delay)).
 4. The feature job computes per-card statistics over 30, 90 and 180 days that Feast joins point-in-time, so each
-   labelled payment gets the values of that moment and training never sees the future ([DP3](#dp3-features)).
-5. Loads are incremental for append-only data (new export dates, new transactions) and full rewrites for small data
-   (the core banking snapshots), so a re-run never writes anything twice.
+   labeled payment gets the values of that moment and training never sees the future ([DP3](#dp3-features)).
+5. Loads are incremental for append-only data (new export dates, new transactions). The core banking snapshots and
+   the feature table are rewritten whole, so a re-run never writes anything twice ([Incremental load](#incremental-load)).
 
 ## Run it
 
@@ -77,9 +78,11 @@ docker compose -f infra/docker-compose.yaml exec spark-master /opt/spark/bin/spa
 docker compose -f infra/docker-compose.yaml exec spark-master /opt/spark/bin/spark-submit /opt/jobs/build_features.py
 ```
 
+The `--part exports` command needs the lakeFS branch `dp1_20261015` to exist; DP1's `create_branch` task makes it.
+
 ## DP1: source to bronze
 
-[`pipelines/spark/ingest_bronze.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/ingest_bronze.py)
+[`pipelines/spark/ingest_bronze.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/ingest_bronze.py)
 loads three sources:
 
 | Source | Bronze table | Load |
@@ -90,12 +93,13 @@ loads three sources:
 
 Each row gets `_ingested_at` and `_source` (the JDBC table or source file path). Timestamps are read without a time
 zone (`preferTimestampNTZ`), as in the source
-([`ingest_bronze.py` L57-L69](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/ingest_bronze.py#L57-L69)).
+([`ingest_bronze.py` L58-L70](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/ingest_bronze.py#L58-L70)).
 
-`save` registers each table once in the Hive Metastore (`CREATE TABLE ... USING DELTA LOCATION`), schema in the
-Delta log; Trino reads them as `delta.bronze.*`. Writes to a run branch (`dp1_<ds>`) are not registered: the entry of `bronze.raw_transactions` points at
-`s3a://bronze/main/raw_transactions`, so silver and Trino read `main` only
-([`ingest_bronze.py` L43-L54](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/ingest_bronze.py#L43-L54)):
+`save` registers each table once in the Hive Metastore (`CREATE TABLE ... USING DELTA LOCATION`). The schema stays
+in the Delta log, and Trino reads the tables as `delta.bronze.*`. Writes to a run branch (`dp1_<YYYYMMDD>`) are not
+registered: the entry of `bronze.raw_transactions` points at `s3a://bronze/main/raw_transactions`, so silver and
+Trino read `main` only
+([`ingest_bronze.py` L44-L55](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/ingest_bronze.py#L44-L55)):
 
 ```python
 def save(df, table: str, mode: str, partition_by: str | None = None, root: str = BRONZE, **options) -> None:
@@ -134,7 +138,7 @@ The exports part reads only the export folders newer than the newest `export_dat
 of them on the first load). A run branch starts from `main`, so there the newest date is the newest published export.
 A run with no new files prints `nothing new after 2026-10-16`; `--until YYYY-MM-DD` stops at a given export date. The
 append, with `mergeSchema` on the read and the write
-([`ingest_bronze.py` L79-L99](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/ingest_bronze.py#L79-L99)):
+([`ingest_bronze.py` L80-L100](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/ingest_bronze.py#L80-L100)):
 
 ```python
 def ingest_exports(spark: SparkSession, until: str | None, merge_schema: bool, root: str = TXN_MAIN) -> None:
@@ -164,9 +168,9 @@ def ingest_exports(spark: SparkSession, until: str | None, merge_schema: bool, r
 
 | `--txn-root` | When |
 |---|---|
-| `s3a://bronze/dp1_<ds>` | the Airflow DAG, which appends on the branch, commits, validates and merges it into `main` ([`pipelines/airflow/dags/dp1_source_to_bronze.py` L37-L60](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/airflow/dags/dp1_source_to_bronze.py#L37-L60)); runs in [novel_lakefs_wap.md](novel_lakefs_wap.md) |
+| `s3a://bronze/dp1_<YYYYMMDD>` | the Airflow DAG, which appends on the branch, commits, validates and merges it into `main` ([`pipelines/airflow/dags/dp1_source_to_bronze.py` L38-L62](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/airflow/dags/dp1_source_to_bronze.py#L38-L62)); runs in [novel_lakefs_wap.md](novel_lakefs_wap.md) |
 | `s3a://lakehouse/bronze` | the first load only, before `infra/init_lakefs.py` imports the table into lakeFS |
-| missing, or `s3a://bronze/main` | an error: lakeFS `main` takes merges only ([`ingest_bronze.py` L129-L131](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/ingest_bronze.py#L129-L131)) |
+| missing, or `s3a://bronze/main` | an error when the run loads the exports (`--part exports` or no `--part`): lakeFS `main` takes merges only ([`ingest_bronze.py` L130-L132](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/ingest_bronze.py#L130-L132)) |
 
 ### Schema evolution
 
@@ -176,7 +180,7 @@ numbers are in [spark_optimization.md](../performance/spark_optimization.md#sche
 
 ## DP2: bronze to silver
 
-[`pipelines/spark/build_silver.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/build_silver.py)
+[`pipelines/spark/build_silver.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/build_silver.py)
 builds two silver tables:
 
 | Silver table | From | Fixes |
@@ -185,17 +189,17 @@ builds two silver tables:
 | `silver.stg_customers` | `bronze.raw_customers` | `customer_unit` (34 units) + `city_raw`; input of the SCD2 `dim_customer` |
 
 The job stops if a city name is missing from `ref_province_mapping`, so no unit is silently NULL
-([`build_silver.py` L28-L35](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/build_silver.py#L28-L35)).
+([`build_silver.py` L28-L35](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/build_silver.py#L28-L35)).
 
-### Incremental load
+### Incremental load of silver
 
 The job reads only bronze export dates newer than the newest `export_date` in silver
-([`build_silver.py` L53-L56](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/build_silver.py#L53-L56)),
+([`build_silver.py` L53-L56](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/build_silver.py#L53-L56)),
 deduplicates them and `MERGE`s on `transaction_id`
-([`build_silver.py` L83-L91](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/build_silver.py#L83-L91)).
+([`build_silver.py` L83-L91](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/build_silver.py#L83-L91)).
 Only a later `created_ts` replaces an id already in silver, so re-runs and duplicates in later exports cannot double
-count. Test: after deleting the last 6 export dates from silver (47,226 rows), a re-run merged exactly
-47,226 rows back (7,999,526 total, 64 s).
+count. After the last 6 export dates were deleted from silver (47,226 rows), a re-run merged exactly 47,226 rows
+back (7,999,526 total, 64 s).
 
 ### Before / after (full build, 146 s)
 
@@ -221,14 +225,14 @@ Ho Chi Minh City (HCMC) around the reorganization (settled spend, billion VND; s
 By raw name, HCMC "grows" 28% in July 2025 and Binh Duong almost vanishes; by `txn_unit` the series is flat (the
 February dips are the short month):
 
-![Ho Chi Minh City settled spend per month in billion VND: the raw-name line jumps 28% in July 2025 when old province names are relabelled on 2025-07-01, the unit line stays flat](../images/hcmc_spend.svg)
+![Ho Chi Minh City settled spend per month in billion VND: the raw-name line jumps 28% in July 2025 when old province names are relabeled on 2025-07-01, the unit line stays flat](../images/hcmc_spend.svg)
 
 Redraw it with `python docs/diagrams/hcmc_spend.py` (reads silver through Trino).
 
 ## DP2: gold with dbt-spark
 
 The dbt project in
-[`pipelines/dbt/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/dbt)
+[`pipelines/dbt/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/edbe2a6/pipelines/dbt)
 ([dbt_gold.md](dbt_gold.md)) runs SQL models on Spark, writing gold as Delta tables in `s3a://lakehouse/gold/`,
 registered in the same Hive Metastore and readable from Trino. Runs by hand use the Spark Thrift Server (target
 `local`); Airflow's DP2 uses the `session` target, its own Spark session ([airflow.md](airflow.md)).
@@ -239,11 +243,11 @@ The source already holds one row per customer version (`customer_id` + `updated_
 snapshot (it records only the state at each run) would lose. So `dim_customer` is a model over
 `silver.stg_customers`:
 
-1. `lag()` compares a hash of the tracked attributes (unit, income band, risk tier, KYC level, name, date of birth)
+1. `lag()` compares a hash of the tracked attributes (unit, income band, risk tier, KYC (know your customer) level, name, date of birth)
    with the previous row and keeps only changes.
 2. `lead()` gives `valid_to_ts` (exclusive; open-ended = 9999-12-31) and `is_current`
    ([`pipelines/dbt/models/gold/dim_customer.sql`
-   L4-L38](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/dbt/models/gold/dim_customer.sql#L4-L38)).
+   L4-L38](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/dbt/models/gold/dim_customer.sql#L4-L38)).
 
 The city is compared as `customer_unit`, so the 2025-07-01 relabel of old province names makes no new version:
 
@@ -255,13 +259,13 @@ The city is compared as `customer_unit`, so the 2025-07-01 relabel of old provin
 | Spurious versions avoided | 16,635 |
 | Current versions (one per customer) | 100,000 |
 
-Tests (`dbt build`, 8/8 pass): unique / not-null keys, one current version per customer, versions without gaps or
-overlaps.
+`dbt build` passes 8 of 8, the model and 7 tests: unique / not-null keys, one current version per customer, versions
+without gaps or overlaps.
 
 ### Point-in-time join
 
 An online payment's location (`txn_city` in the source, `txn_unit` in silver) is the holder's home unit at payment
-time. The 977,652 settled ecom payments of the 15,393 customers who moved, joined to `dim_customer`:
+time. The 977,652 settled online (ecom) payments of the 15,393 customers who moved, joined to `dim_customer`:
 
 | Join | Home unit matches `txn_unit` |
 |---|---:|
@@ -288,7 +292,7 @@ The current version puts every payment before a move in the wrong unit.
 `fact_transaction.customer_sk` is resolved by the point-in-time join at build time, so queries join `dim_customer` on
 `customer_sk` without a date range
 ([`pipelines/dbt/models/gold/fact_transaction.sql`
-L36-L39](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/dbt/models/gold/fact_transaction.sql#L36-L39)):
+L36-L39](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/dbt/models/gold/fact_transaction.sql#L36-L39)):
 
 ```sql
 from txn t
@@ -305,7 +309,7 @@ The fact loads incrementally (a full refresh takes 60 s): after deleting the las
 
 ## DP2: labels with label delay
 
-[`pipelines/spark/build_labels.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/build_labels.py)
+[`pipelines/spark/build_labels.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/build_labels.py)
 writes `gold.label_transaction`, one row per transaction, partitioned by `event_month`: `transaction_id`, `card_id`,
 `customer_id`, `event_timestamp`, `amount_vnd`, `is_fraud`, `fraud_reported_ts`, `label_as_of`.
 
@@ -318,7 +322,7 @@ be append only. Each run takes `--as-of D`, sees only transactions and disputes 
 
 Each run is one Delta version whose commit carries `label_as_of=D` (the `userMetadata` column of `DESCRIBE HISTORY`),
 so `VERSION AS OF` returns the labels as known on D. The tag and the `MERGE`
-([`build_labels.py` L67-L83](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/build_labels.py#L67-L83)):
+([`build_labels.py` L67-L83](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/build_labels.py#L67-L83)):
 
 ```python
     spark.conf.set("spark.databricks.delta.commitInfo.userMetadata", f"label_as_of={as_of}")
@@ -367,11 +371,11 @@ reads `VERSION AS OF` its model's training version and filters to mature rows.
 
 ## DP3: features
 
-[`pipelines/spark/build_features.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/build_features.py)
+[`pipelines/spark/build_features.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/build_features.py)
 writes `gold.feat_card_txn_stats_daily`, the offline source of the Feast feature view `card_txn_stats_daily` (Layer 2).
 It has one row per card and day L the card was active (a settled transaction or a reported dispute). Up to day
-2026-11-03: 7,792,146 rows for 129,749 cards, with the means below (confirmed by a Trino query on 2026-11-13). It now
-runs to day 2026-11-08 (7,830,568 rows, 129,830 cards).
+2026-11-03: 7,792,146 rows for 129,749 cards, with the means below (confirmed by a Trino query on 2026-11-13).
+After the pipeline run of 2026-11-12 it reaches day 2026-11-08 (7,830,568 rows, 129,830 cards).
 
 | Feature | Window (days up to L) | Mean |
 |---|---|---:|
@@ -392,16 +396,16 @@ before D, the row the online store holds when that payment is scored.
   derives `days_since_last_active` from it.
 - `created` is the processing time (Feast uses it to break ties).
 
-An earlier layout (row on each payment day D, windows ending at D-1) gave the same values, but training joined to a
-row that existed only because of the payment being scored, a row the online store never holds. It was replaced
-during the Layer 2 work.
+An earlier layout wrote a row on each payment day D (windows ending at D-1). It gave the same values, but training
+joined to a row that existed only because of the payment being scored, a row the online store never holds. It was
+replaced during the Layer 2 work.
 
 Windows are `rangeBetween(-(N-1), 0)` over the day number, one row per card and day, so one sort per card serves all
 windows
-([`build_features.py` L48-L54](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/build_features.py#L48-L54)).
+([`build_features.py` L46-L52](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/build_features.py#L46-L52)).
 The job ends with a leakage check: 500 random rows recomputed from `fact_transaction` and `raw_disputes` with plain
 date filters all match
-([`build_features.py` L78-L95](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/build_features.py#L78-L95)).
+([`build_features.py` L76-L93](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/build_features.py#L76-L93)).
 
 ## Gotchas
 
@@ -409,8 +413,11 @@ date filters all match
   metastore. Fix: Hive Metastore 3.1.3.
 - An exact `count(DISTINCT transaction_id)` over 8M rows fails on Trino: its default per-node memory (~500 MB with a
   2 GB container) is too small. Workaround: `approx_distinct`.
-- `dim_date` and the incremental filter fail on the Thrift Server with
-  `ClassCastException: java.time.LocalDate cannot be cast to java.sql.Date`: Delta answers `min/max` of a date column
-  from file statistics as `java.sql.Date`, while the Thrift Server uses the Java 8 time API. Fix:
-  `spark.databricks.delta.optimizeMetadataQuery.enabled=false` on the Thrift Server
-  ([`infra/docker-compose.yaml` L286-L289](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/docker-compose.yaml#L286-L289)).
+- dbt's `dim_date` and incremental filter fail on the Thrift Server with a `ClassCastException`; cause and fix are
+  in [dbt_gold.md, Gotchas](dbt_gold.md#gotchas).
+
+## Limits
+
+- DP3 rewrites the whole feature table (7,830,568 rows) every run. An incremental run would recompute only the new
+  days, from 180 days of history
+  ([`build_features.py` L71-L72](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/build_features.py#L71-L72)).

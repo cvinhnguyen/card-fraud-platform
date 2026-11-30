@@ -1,24 +1,39 @@
 # Data characteristics
 
-All data in this project is synthetic, so the problems of a real bank's data (duplicates, skew, renamed provinces,
-late events, fraud labels that arrive weeks later) are planted on purpose at a known rate and measured. Per dataset,
-the tables give each problem, its size and the part of the platform that fixes it. The numbers are for the default
-volume (~1 GB) and are the "before" numbers the pipelines and the model are measured against.
+All data in this project is synthetic. The problems of a real bank's data are planted on purpose, each at a known
+rate, and measured: duplicates, skew, renamed provinces, late events and fraud labels that arrive weeks later. The
+numbers are for the default volume (~1 GB) and are the "before" numbers the pipelines and the model are measured
+against.
 
 | | |
 |---|---|
-| Code | [`generator/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/generator) |
+| Code | [`generator/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/edbe2a6/generator) |
 | Runs on | host process (`.venv` Python) |
-| Writes | Parquet under `data/source/`; [`generator/load_source.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/generator/load_source.py) loads it into Postgres `core_banking` and the S3 bucket `core-banking-export`, [`generator/producer.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/generator/producer.py) replays the streams into Kafka |
+| Writes | Parquet under `data/source/`; [`generator/load_source.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/generator/load_source.py) loads it into Postgres `core_banking` and the S3 bucket `core-banking-export`, [`generator/producer.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/generator/producer.py) replays the streams into Kafka |
 | Related | [spark_jobs.md](spark_jobs.md), [flink_jobs.md](flink_jobs.md), [scale_100g.md](../performance/scale_100g.md) |
 
 ## Where it fits
 
-- Layer 1 (data platform) ingests all of it: DP1 (data pipeline: ingest to bronze, [spark_jobs.md](spark_jobs.md))
-  reads the six core banking tables in Postgres `core_banking` and the nightly export in the bucket
-  `core-banking-export`.
+- Layer 1 (data platform) ingests all of it ([spark_jobs.md](spark_jobs.md)).
+- DP1 (data pipeline: ingest to bronze) reads the Postgres `core_banking` tables and the `core-banking-export` bucket.
 - The two streams are replayed into Kafka for the Flink jobs ([flink_jobs.md](flink_jobs.md)).
-- The "Fixed in" column maps each problem to the pipeline step or Layer 2 feature that handles it.
+- Layer 2 (ML platform) trains the fraud model on it ([ml_training.md](../ml-platform/ml_training.md)).
+
+## How it works
+
+1. [`generator/generate.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/generator/generate.py)
+   writes every dataset as Parquet under `data/source/` for 2024-01-01 to 2026-10-15. It plants each problem at the
+   rate in `generator/config.yaml`, with `seed: 42` so the data can be generated again ([Datasets](#datasets)).
+2. `load_source.py` loads the core banking tables into Postgres and the export into S3; `producer.py` replays the
+   streams into Kafka in arrival order (`received_ts`), with the delays and disorder of a real network
+   ([Problems in the streams](#problems-in-the-streams)).
+3. [`generator/check_data.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/generator/check_data.py)
+   measures each planted problem against an expected range, one `check()` call each
+   ([check_data.py L32-L37](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/generator/check_data.py#L32-L37)).
+   Its 69 checks all pass and print every number in the tables below
+   ([Problems in the batch sources](#problems-in-the-batch-sources)).
+4. The truth file `_truth/ato_sessions.parquet` lists the ATO (account takeover) sessions for evaluation only and is
+   never loaded into Postgres or Kafka ([app_events](#app_events)).
 
 ## Datasets
 
@@ -36,8 +51,7 @@ volume (~1 GB) and are the "before" numbers the pipelines and the model are meas
 | app_events | Kafka topic, key `customer_id` | 1,019 | 4,822,745 | 224.0 MB |
 | *total* | | | | *~966 MB* |
 
-Sizes are Parquet on disk under `data/source/`. `_truth/ato_sessions.parquet` holds 21,789 ATO (account takeover)
-sessions.
+Sizes are Parquet on disk under `data/source/`. `_truth/ato_sessions.parquet` holds 21,789 ATO sessions.
 
 Generating takes ~7 min and 0.31 GB RAM. The check takes 1 to 3.5 min (slower when the Spark containers are up) and
 peaks at 4.24 GB RAM (measured before the `currency` column was added to the check).
@@ -46,13 +60,13 @@ peaks at 4.24 GB RAM (measured before the `currency` column was added to the che
 
 | Problem | How it shows up | Measured | Fixed in |
 |---|---|---|---|
-| Duplicate rows | Nightly export re-run after a timeout: same `transaction_id`, later `created_ts` ([`generator/generate.py` L328-L330](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/generator/generate.py#L328-L330)) | 159,990 extra rows = 2.00% of 7,999,526 unique; 100% of duplicates have a later `created_ts` | DP2 silver: dedup, keep the latest ([spark_optimization.md](../performance/spark_optimization.md#duplicates)) |
+| Duplicate rows | Nightly export re-run after a timeout: same `transaction_id`, later `created_ts` ([`generator/generate.py` L336-L338](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/generator/generate.py#L336-L338)) | 159,990 extra rows = 2.00% of 7,999,526 unique; 100% of duplicates have a later `created_ts` | DP2 silver: dedup, keep the latest ([spark_optimization.md](../performance/spark_optimization.md#duplicates)) |
 | Merchant skew | 10 super merchants (e-wallet top-up, ride-hailing, marketplace, convenience chains) | top-10 share 0.7000; biggest / median merchant = 10,012× | DP2: broadcast joins, the winner of a benchmark against salting and AQE (adaptive query execution) ([spark_optimization.md](../performance/spark_optimization.md#merchant-join-skew)) |
 | Cross-border online payments | 200 foreign merchants (digital content, games, online stores, travel, software; US / SG / IE / CN / GB), online only, `currency = USD`, `amount_vnd` already converted; `city` NULL | 4.01% of transactions; 100% online with a merchant outside VN | Layer 2 `foreign_txn_ratio_90d` |
-| Province reorganization (63 -> 34, from 2025-07-01) | Old names before the cutoff; 5% of legacy terminals keep sending old names after it ([`generator/generate.py` L83-L93](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/generator/generate.py#L83-L93)) | old-only names 19.62% before, 0.99% after; raw "Ho Chi Minh" share 0.4797 before the cutoff (a fake jump to 0.60 if not normalized) | DP2 silver: normalize via `ref_province_mapping` |
+| Province reorganization (63 -> 34, from 2025-07-01) | Old names before the cutoff; after it, 5% of rows still get an old name ([`generator/generate.py` L83-L93](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/generator/generate.py#L83-L93)) | old-only names 19.62% before, 0.99% after; raw "Ho Chi Minh" share 0.4797 before the cutoff (a fake jump to 0.60 if not normalized) | DP2 silver: normalize via `ref_province_mapping` |
 | City skew | Shares on the 34 new units | Ho Chi Minh 0.5993, Ha Noi 0.1802, Da Nang 0.0500 | DP2 and the storage layout: partitioning ([storage_optimization.md](../performance/storage_optimization.md#lakehouse-layout)); Flink: hot key ([flink_jobs.md](flink_jobs.md#hot-key)) |
-| Schema evolution | `auth_method`, `three_ds_version` exist only in payments from 2024-07-01; a day's payments are exported the next night, so export files have them from 2024-07-02 ([`generator/generate.py` L322-L324](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/generator/generate.py#L322-L324)) | 100% of earlier files lack the columns, 100% of later files have them; `3ds_app` 30.00% of ecom, 3DS 2.2.0 85.03% | DP1 and DP2: `mergeSchema` ([spark_optimization.md](../performance/spark_optimization.md#schema-evolution)) |
-| High cardinality | `terminal_id` on POS / ATM, null for ecom | 26,863 distinct | storage layout: bucketing, approx distinct |
+| Schema evolution | `auth_method`, `three_ds_version` exist only in payments from 2024-07-01; a day's payments are exported the next night, so export files have them from 2024-07-02 ([`generator/generate.py` L330-L332](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/generator/generate.py#L330-L332)) | 100% of earlier files lack the columns, 100% of later files have them; `3ds_app` 30.00% of ecom (online) payments, 3DS (3-D Secure) 2.2.0 85.03% | DP1 and DP2: `mergeSchema` ([spark_optimization.md](../performance/spark_optimization.md#schema-evolution)) |
+| High cardinality | `terminal_id` on POS (point-of-sale) / ATM, null for ecom | 26,863 distinct | not handled: kept as a plain column |
 | SCD2 | Customers move (5%/yr), get rescored (10%/yr); on 2025-07-01 the core system relabels old province names | 56.45% of customers have >1 version; 16,635 spurious relabel versions (95.09% of old-name customers) | DP2 gold: SCD2 `dim_customer` ([dbt_gold.md](dbt_gold.md)) |
 | As-of joins | A moved customer pays in the home unit valid at `txn_ts` | 97.08% of 1,107,271 post-move transactions | DP2 gold: point-in-time join ([spark_jobs.md](spark_jobs.md#point-in-time-join)) |
 | Label delay | Disputes arrive 1 to 60 days after the transaction (truncated log-normal, median 14) | median 13.65 days; last-30-day fraud rate is 0.53× the mature rate (expected 0.48) | DP2 labels / Layer 2: maturity window of 60 days ([ml_training.md](../ml-platform/ml_training.md#labels-and-the-split)) |
@@ -64,10 +78,11 @@ non-ecom, and foreign payments 3.03× domestic ecom: signals a model can learn.
 ### Label delay
 
 Transactions from the last 60 days still miss part of their fraud labels, so training data must be older. Disputes
-peak 7 to 10 days after the transaction (median 13.7), and 5% arrive after day 40 (p95 39.8 days). The configured p95
-of 45 in
+peak 7 to 10 days after the transaction (median 13.7 days), and 95% arrive within 39.8 days (the p95, or 95th
+percentile). The
+configured p95 of 45 in
 [`generator/config.yaml`
-L60](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/generator/config.yaml#L60)
+L62](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/generator/config.yaml#L62)
 applies before the 60-day truncation. Delay in days per dispute:
 
 ![Histogram of the dispute delay: peak at 7 to 10 days, median 13.7 days, p95 39.8 days, cut at 60 days](../images/label_delay.svg)
@@ -75,7 +90,7 @@ applies before the 60-day truncation. Delay in days per dispute:
 To redraw it, run `python docs/diagrams/label_delay.py`. The delay is drawn per dispute, and disputes reported after
 the end of the period are left out
 ([`generator/generate.py`
-L334-L349](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/generator/generate.py#L334-L349)):
+L342-L358](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/generator/generate.py#L342-L358)):
 
 ```python
 def gen_disputes(rng, cfg, disputed: pd.DataFrame) -> pd.DataFrame:
@@ -101,21 +116,21 @@ def gen_disputes(rng, cfg, disputed: pd.DataFrame) -> pd.DataFrame:
 Both streams carry two timestamps: event time (`auth_ts`, `event_ts`) and arrival time (`received_ts`).
 `producer.py` sends in `received_ts` order
 ([`generator/producer.py`
-L27-L33](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/generator/producer.py#L27-L33)),
+L27-L33](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/generator/producer.py#L27-L33)),
 so Kafka sees the disorder.
 
 ### card_authorizations
 
 | Problem | How it shows up | Measured | Fixed in |
 |---|---|---|---|
-| Late events | 10% of POS payments come from offline terminals and arrive 5 to 30 min late | 191,295 late = 2.39% of all auths (9.98% of POS); on-time delay ≤ 2 s | Flink: watermark 5 s + `allowed_lateness` 30 min + side output ([flink_jobs.md](flink_jobs.md#late-events-and-duplicates)) |
-| Duplicates | Network retry without an ack: same `auth_id`, `received_ts` 1 to 10 s later | 1.50% extra rows; duplicates differ only in `received_ts` | Flink: keyed dedup on `auth_id` with state TTL, before any count |
+| Late events | 10% of POS payments come from offline terminals and arrive 5 to 30 min late | 191,295 late = 2.39% of unique auths (9.98% of POS); on-time delay ≤ 2 s | Flink: watermark 5 s + `allowed_lateness` 30 min + side output ([flink_jobs.md](flink_jobs.md#late-events-and-duplicates)) |
+| Duplicates | Network retry without an ack: same `auth_id`, `received_ts` 1 to 10 s later | 1.50% extra rows; duplicates differ only in `received_ts` | Flink: keyed dedup on `auth_id` with a state TTL (time to live), before any count |
 | Join key to batch | `auth_id` shares the counter with `transaction_id` | 7,999,526 unique auths = unique transactions, 100% match | Layer 2 label join: auth to transaction to dispute |
 | Device signal | `device_id` on ecom only; fraud always uses a device new to the card | 170,459 distinct devices; new device: fraud 100%, legit 3.37% | Layer 2 realtime feature |
 
 `gen_auths()` makes a fraud's new device, the late POS events and the retries
 ([`generator/generate.py`
-L370-L390](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/generator/generate.py#L370-L390)):
+L379-L399](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/generator/generate.py#L379-L399)):
 
 ```python
     # Fraudsters pay online from their own phone, so the card sees a device it never used (a realtime signal).
@@ -147,30 +162,21 @@ L370-L390](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e6
 
 | Problem | How it shows up | Measured | Fixed in |
 |---|---|---|---|
-| Out-of-order events | App uploads in parallel: an event reaches Kafka after the next event of its session ([`generator/app_events.py` L146-L171](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/generator/app_events.py#L146-L171)) | exactly 15.00%; max disorder 20 s; in-order delay ≤ 1 s | Flink: event-time watermark 30 s, buffer per `session_id`, sort by `event_ts` (Flink CEP, complex event processing, or a `KeyedProcessFunction`, [flink_jobs.md](flink_jobs.md#out-of-order-app-events)) |
+| Out-of-order events | App uploads in parallel: an event reaches Kafka after the next event of its session ([`generator/app_events.py` L151-L176](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/generator/app_events.py#L151-L176)) | exactly 15.00%; max disorder 20 s; in-order delay ≤ 1 s | Flink: event-time watermark 30 s, buffer per `session_id`, sort by `event_ts` (Flink CEP, complex event processing, or a `KeyedProcessFunction`, [flink_jobs.md](flink_jobs.md#out-of-order-app-events)) |
 | Sequence rule broken by disorder | `new_device` ATO: password_reset, then add_payee, then transfer within 10 min | 1,205 of 4,034 ATO sequences look broken in arrival order | same as above |
 | Decision 2345/QĐ-NHNN (from 2024-07-01) | Biometric check on a new device, a transfer ≥ 10M VND, or a day total > 20M VND; a failed check ends the session | all rule checks 100%; pass rate legit 0.9895, ATO 0.1052 | Flink rule / Layer 2 feature |
 | Split transfers | `remote_access` ATO (malware on the victim's phone) keeps each transfer in [9M, 10M) | 16,673 remote ATO vs 4,836 legit transfers in that band | Layer 2 `transfer_9m_10m_count_1d` |
 | Trend: QR at shops | `qr_merchant` share of transfers grows 15%/yr | 2025 / 2024 = 1.1497 | Layer 2 drift monitoring |
 
-## How the data is made and checked
-
-1. [`generator/generate.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/generator/generate.py)
-   writes every dataset as Parquet under `data/source/` for 2024-01-01 to 2026-10-15, planting each problem at the
-   rate in `generator/config.yaml` with `seed: 42`, so the data can be generated again.
-2. `load_source.py` loads the core banking tables into Postgres and the export into S3; `producer.py` replays the
-   streams into Kafka in arrival order (`received_ts`), with the delays and disorder of a real network.
-3. [`generator/check_data.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/generator/check_data.py)
-   measures each planted problem against an expected range, one `check()` call each
-   ([check_data.py L30-L35](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/generator/check_data.py#L30-L35)):
-   69 checks, all pass, printing every number in the tables above.
-4. The truth file `_truth/ato_sessions.parquet` lists the ATO sessions for evaluation only and is never loaded.
-
 ## Run it
 
 From the repo root. Generating and checking need only the `.venv`; `load_source.py` and `producer.py` also need the
 `core` compose profile up and `infra/init_infra.py` run once (buckets and Kafka topics,
-[README quick start](../../README.md#quick-start)). On macOS or Linux the venv path is `.venv/bin`.
+[README quick start](../../README.md#quick-start)). On macOS or Linux the venv path is `.venv/bin`. The data volume is
+`volume` in
+[`generator/config.yaml`
+L12-L16](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/generator/config.yaml#L12-L16);
+`generate.py --scale 0.05` gives a smoke test.
 
 ```bash
 .venv/Scripts/python generator/generate.py                  # every dataset -> data/source; --scale 0.05 for a smoke test
@@ -180,10 +186,7 @@ From the repo root. Generating and checking need only the `.venv`; `load_source.
 .venv/Scripts/python docs/diagrams/label_delay.py           # redraw the label delay histogram
 ```
 
-## Scaling
+## Limits
 
-The volume is `volume` in
-[`generator/config.yaml`
-L11-L15](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/generator/config.yaml#L11-L15).
-`generate.py --scale 0.05` gives a smoke test. The pandas checks stop at about the default size (4.24 GB RAM), so
-the 100 GB run ([scale_100g.md](../performance/scale_100g.md)) checks with Spark.
+The pandas checks need 4.24 GB RAM at the default size, too much for 100 GB, so the 100 GB run
+([scale_100g.md](../performance/scale_100g.md)) checks with Spark.

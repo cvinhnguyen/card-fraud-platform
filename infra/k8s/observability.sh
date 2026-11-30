@@ -5,7 +5,7 @@
 #            Scoring API; dashboards/*.json: Web API, LLM and agent telemetry, A/B tests
 #   logs     VictoriaLogs v1.53 (victoria-logs-single 0.13.10) with its Vector agent shipping every pod's logs
 #   traces   Jaeger 2.21 + the gateway's tracing policy (tracing.yaml); kagent agents export spans too
-# UIs (P7 puts them behind NGINX):
+# UIs: edge.sh puts them behind NGINX. Without it, port-forward:
 #   kubectl -n monitoring port-forward svc/monitoring-grafana 3000:80              user admin, GRAFANA_ADMIN_PASSWORD
 #   kubectl -n monitoring port-forward svc/victoria-logs-victoria-logs-single-server 9428:9428   /select/vmui
 #   kubectl -n monitoring port-forward svc/jaeger 16686:16686

@@ -33,7 +33,7 @@ class FraudModelTrainer:
     seed: int = 42
 
     def fit_baseline(self, train: pd.DataFrame) -> Pipeline:
-        """Logistic regression with class weights: simple, explainable, the bar the main model must clear."""
+        """Logistic regression with class weights: a simple, explainable baseline the main model must beat."""
         model = make_pipeline(SimpleImputer(strategy="median"), StandardScaler(),
                               LogisticRegression(class_weight="balanced", max_iter=2000, random_state=self.seed))
         return model.fit(train[self.features], train[LABEL])
@@ -42,11 +42,11 @@ class FraudModelTrainer:
         """Distributed XGBoost on Spark over train + val (val only as the early-stopping set)."""
         from xgboost.spark import SparkXGBClassifier
         cols = [*self.features, LABEL, WEIGHT, "is_val"]
-        # Sorted, then shuffled with a fixed seed. Sorted: the point-in-time join returns rows in any order, the row
-        # order decides which worker gets which row, and subsample draws by position within a worker, so the same
-        # rows in another order gave another booster (best iteration 93 vs 28 on one test set). Shuffled:
+        # Sorted, then shuffled with a fixed seed. The point-in-time join returns rows in any order. The row order
+        # decides which worker gets which row, and subsample draws by position within a worker, so the same rows in
+        # another order gave another booster (best iteration 93 vs 28 on one test set). The shuffle is needed because
         # xgboost.spark builds the DMatrix per Arrow batch, and a batch without any training row fails (KeyError
-        # 'values' with a feature-column list); train-then-val order made the later batches val only.
+        # 'values' with a feature-column list). In train-then-val order the later batches held val rows only.
         data = (pd.concat([train.assign(is_val=False), val.assign(is_val=True)], ignore_index=True)
                 .sort_values(KEY, ignore_index=True)
                 .sample(frac=1, random_state=self.seed, ignore_index=True)[cols])

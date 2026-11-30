@@ -4,7 +4,7 @@
 # Spark / dbt / ml paths go through. Moving the symlink switches all of them at once, between two tasks (the
 # git-sync pattern of Airflow's Helm chart). Runs as root in a throwaway container (Jenkins, or by hand):
 #
-#   seed            compose (batch-release-init): `local` = the working tree mounts; current -> local if unset
+#   seed            run by compose (batch-release-init): links `local` to the working-tree mounts, current -> local if unset
 #   install <sha>   tar of the commit on stdin -> <sha>/{dags,spark,dbt,ml}
 #   switch <name>   current -> <sha> | local | previous; the old target becomes `previous`
 #   show            current and previous

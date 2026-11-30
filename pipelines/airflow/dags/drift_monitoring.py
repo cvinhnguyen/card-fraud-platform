@@ -2,7 +2,7 @@
 
 | Task | What it does |
 |---|---|
-| `compute_drift` | `ml/jobs/drift_job.py`: the last 7 days of payments with their ground truth, point-in-time features from the Feast offline store, scored by the `production` model; PR-AUC / recall at 1% FPR / fraud rate, and PSI of every feature and of the score vs the model's reference profile, logged as an MLflow run (experiment `card_fraud_monitoring`) |
+| `compute_drift` | `ml/jobs/drift_job.py`: the last 7 days of payments with their ground truth, point-in-time features from the Feast offline store, scored by the `production` model; PR-AUC (area under the precision-recall curve) / recall at 1% FPR (false positive rate) / fraud rate, and PSI (population stability index) of every feature and of the score vs the model's reference profile, logged as an MLflow run (experiment `card_fraud_monitoring`) |
 | `decide` | retrain when any PSI > `drift_psi_threshold` or PR-AUC fell more than `drift_pr_auc_drop` below the model's test PR-AUC |
 | `trigger_retraining` | starts a run of the released Kubeflow pipeline version through the KFP API, `label_as_of` = this run's day. The release is the Airflow Variable `train_release` (pipeline and version ids, image), set by `ml/pipelines/Jenkinsfile`; before the first release it submits the package compiled in the repo, `ml/pipelines/train_fraud_model.yaml`. The new model still has to pass evaluation and review before it serves |
 | `no_drift` | nothing to do |
@@ -38,8 +38,9 @@ with DAG("drift_monitoring", schedule="@daily", start_date=datetime(2026, 10, 20
     # kfp lives in the feast venv, not in Airflow's own environment
     @task.external_python(task_id="trigger_retraining", python=f"{FEAST}/python", expect_airflow=False)
     def trigger_retraining(host: str, label_as_of: str, release: str, package: str) -> str:
-        """Start train_fraud_model on KFP with labels as of today (not named `ds`: Airflow reserves its context keys):
-        the released pipeline version when there is one, else the package compiled in the repo."""
+        """Start train_fraud_model on KFP with labels as of the run's day (`label_as_of`, not named `ds` because Airflow
+        reserves its context keys). Runs the released pipeline version when there is one, else the package compiled
+        in the repo."""
         import json
 
         import kfp

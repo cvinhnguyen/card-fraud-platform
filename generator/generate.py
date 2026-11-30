@@ -1,18 +1,18 @@
 """Generate synthetic core-banking source data for the card fraud platform.
 
 Outputs stand in for another department's systems (loaded into Postgres / SeaweedFS later):
-  <output_dir>/core_banking/{customers,accounts,cards,merchants,ref_province_mapping}.parquet
+  <output_dir>/core_banking/{customers,accounts,cards,merchants,disputes,ref_province_mapping}.parquet
   <output_dir>/core-banking-export/transactions/export_date=YYYY-MM-DD/part-0.parquet
   <output_dir>/stream/card_authorizations/auth_date=YYYY-MM-DD/part-0.parquet   (replayed by producer.py)
   <output_dir>/stream/app_events/event_date=YYYY-MM-DD/part-0.parquet            (replayed by producer.py)
   <output_dir>/_truth/ato_sessions.parquet   generator ground truth for the checks, not a source system
 
-Problems injected in this version: merchant skew, txn_city skew, cross-border online payments, administrative
+Injected problems: merchant skew, txn_city skew, cross-border online payments, administrative
 reorganization (63 old names -> 34 units), offline duplicates, schema evolution, SCD2,
 label delay, high cardinality; streaming late arrivals, duplicates and out-of-order events.
 All identifiers are random synthetic tokens; no real card numbers (PAN) are produced.
 
-Usage: python generator/generate.py [--config generator/config.yaml]
+Usage: python generator/generate.py [--config generator/config.yaml] [--scale 0.05]
 """
 import argparse
 import time
@@ -94,7 +94,8 @@ def to_source_names(units: np.ndarray, ts: pd.Series, rng: np.random.Generator, 
 
 
 def gen_customers(rng, cfg, p_units, backmap) -> pd.DataFrame:
-    """One onboarding row per customer. `_unit` is the true new-space unit, kept only for generating."""
+    """One onboarding row per customer. `_unit` is the customer's real unit among the 34 new ones, used only
+    while generating (write() drops columns that start with `_`)."""
     n = cfg["volume"]["n_customers"]
     unit = rng.choice(p_units.index.to_numpy(), n, p=p_units.to_numpy())
     updated_ts = random_ts(rng, "2015-01-01", cfg["period"]["end"], n)   # onboarding time
@@ -133,8 +134,8 @@ def customer_versions(rng, cfg, base: pd.DataFrame, p_units: pd.Series, backmap:
     move = v._kind.eq("move")
     v.loc[move, "_unit"] = rng.choice(units, move.sum(), p=probs)
     # Destinations follow the unit shares, so the txn_city skew stays stable over time; a draw that
-    # lands in the current unit is no move and is dropped.
-    # ponytail: effective move rate = move_rate × (1 − share of the current unit), ~3%/yr.
+    # lands in the current unit is no move and is dropped. So the real move rate is
+    # move_rate * (1 - share of the current unit), about 3% a year.
     prev = v.groupby("customer_id")._unit.ffill().groupby(v.customer_id).shift()
     v = v[~(move & v._unit.eq(prev))].reset_index(drop=True)
     move, rescore = v._kind.eq("move"), v._kind.eq("rescore")
@@ -225,7 +226,9 @@ def gen_foreign_merchants(cfg) -> pd.DataFrame:
     n, mcc = f["n_merchants"], rng.choice(list(f["mcc"]), f["n_merchants"])
     country = pick(rng, f["countries"], n)
     return pd.DataFrame({
-        "merchant_id": tokens("mer", rng, n),   # ponytail: separate draw, a clash with a domestic id is ~1e-5; check_data asserts uniqueness
+        # Drawn apart from the domestic ids: a clash has a chance of about 2e-4 at full volume (1e-5 at
+        # --scale 0.05). check_data.py checks that merchant_id is unique.
+        "merchant_id": tokens("mer", rng, n),
         "merchant_name": [f"{f['mcc'][m]} {i:03d} ({c})" for i, (m, c) in enumerate(zip(mcc, country))],
         "mcc": mcc, "is_online": True, "city": None, "country": country, "_n_terminals": 0,
     })
@@ -269,7 +272,8 @@ def add_auth_columns(df: pd.DataFrame, rng: np.random.Generator, cfg: dict) -> N
 def fraud_flags(rng, cfg, df: pd.DataFrame) -> np.ndarray:
     """Mark fraud with a light, learnable signal: online, foreign, night, large amount and OTP payments are
     riskier. Weights are relative and rescaled so the day's average rate is `fraud_rate`.
-    ponytail: independent multiplicative weights; richer fraud patterns (ATO, testing cards) come with Layer 2."""
+    Each weight is an independent multiplier, and there is no card-testing pattern. Account takeover (ATO)
+    lives in the app events (app_events.py)."""
     w_cfg, lab = cfg["labels"]["risk_weights"], cfg["labels"]
     w = (np.where(df.channel == "ecom", w_cfg["ecom"], 1.0)
          * np.where(df.txn_ts.dt.hour < 6, w_cfg["night"], 1.0)
@@ -289,19 +293,23 @@ def gen_day(rng, cfg, day, n, first_id, cards, homes, merchants, p_merchant, p_u
     channel = np.where(online, "ecom", np.where(mcc == 6011, "atm", "pos"))
 
     # Only cards issued before the day starts can pay, so txn_ts > issue_ts >= onboarding time.
-    # ponytail: uniform over issued cards, add per-card activity later.
+    # Every issued card is equally likely to pay (no per-card activity level).
     eligible = int(np.searchsorted(cards.issue_ts.to_numpy(), day.to_datetime64()))
     c = rng.integers(0, eligible, n)
     # Home unit as of the payment time, so a customer who moved pays mostly in the new unit.
     pay = pd.DataFrame({"txn_ts": txn_ts, "customer_id": cards._customer_id.to_numpy()[c], "i": np.arange(n)}).sort_values("txn_ts")
     home = pd.merge_asof(pay, homes, left_on="txn_ts", right_on="updated_ts", by="customer_id").sort_values("i")._unit.to_numpy()
     assert not pd.isna(home).any(), "every payment must find a customer version"
-    # Online: cardholder's registered city. POS/ATM: mostly the home city, sometimes travelling.
+    # Online payments carry the cardholder's home unit. POS and ATM payments do too, except 15% made while
+    # travelling.
     travelling = (channel != "ecom") & (rng.random(n) < 0.15)
     unit = np.where(travelling, rng.choice(p_units.index.to_numpy(), n, p=p_units.to_numpy()), home)
 
+    # ATM withdrawals take fixed amounts. Card payments are log-normal around a median of 250,000 VND online
+    # and 150,000 VND in store, rounded to 1,000 VND, at least 10,000 VND.
     amount = np.where(channel == "atm", rng.choice([500, 1000, 2000, 3000, 5000], n) * 1000,
-                      np.maximum(10_000, np.round(rng.lognormal(np.log(np.where(online, 250_000, 150_000)), 1.0) / 1000) * 1000))
+                      np.maximum(10_000,
+                                 np.round(rng.lognormal(np.log(np.where(online, 250_000, 150_000)), 1.0) / 1000) * 1000))
     n_term = merchants._n_terminals.to_numpy()[m]
     term = rng.integers(0, np.maximum(n_term, 1))
     df = pd.DataFrame({
@@ -335,6 +343,7 @@ def gen_disputes(rng, cfg, disputed: pd.DataFrame) -> pd.DataFrame:
     """Problem: label delay. A dispute is reported 1-60 days after the payment (truncated log-normal).
     Disputes reported after the end of the period do not exist yet, so recent months look clean."""
     ld = cfg["labels"]["dispute_delay_days"]
+    # 1.645 is the z-score of the 95th percentile, so the draw has the configured median and p95.
     mu, sigma = np.log(ld["median"]), (np.log(ld["p95"]) - np.log(ld["median"])) / 1.645
     delay = rng.lognormal(mu, sigma, len(disputed))
     while (bad := (delay < ld["min"]) | (delay > ld["max"])).any():   # redraw = truncate
@@ -350,8 +359,8 @@ def gen_disputes(rng, cfg, disputed: pd.DataFrame) -> pd.DataFrame:
 
 
 def gen_devices(rng, cfg, n_customers: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Phones each customer pays from online: 1 + Poisson(extra). Returns the device ids and,
-    per customer position, the first index and count of that customer's block of ids."""
+    """Phones of each customer, used for online card payments and app sessions: 1 + Poisson(extra) each.
+    Returns the device ids and, per customer position, the first index and count of that customer's block of ids."""
     count = 1 + rng.poisson(cfg["devices"]["extra_per_customer"], n_customers)
     return tokens("dev", rng, int(count.sum())), np.cumsum(count) - count, count
 

@@ -1,9 +1,14 @@
 """A/B report of the fraud model: per arm and model version, from the decision log (Kafka fraud_predictions).
 
-Per row: the thresholds the model decided with (its own t_low / t_high, logged per decision), decisions, decline
-and step-up rate, p95 latency of features + model (latency_ms, logged since the A/B split), and where the ground
-truth already has labels, frauds, PR-AUC of the scores and recall (share of the frauds that were not approved). ab_arm is the card's arm; model_version is the model that scored (a failing challenger is
-answered by production, and "fallback" is the amount rule). Older records without ab_arm show "-".
+Columns of a row:
+  ab_arm          the card's arm; older records without one show "-"
+  model_version   the model that scored: a failing challenger is answered by production, and "fallback" is the
+                  amount rule
+  thresholds      the t_low / t_high the model decided with (its own, logged per decision)
+  decisions       number of decisions, followed by decline_rate and step_up_rate
+  p95_ms          p95 latency of features + model (latency_ms, logged since the A/B split)
+  labelled        decisions the ground truth already has a label for; frauds, pr_auc (of the scores) and recall
+                  (share of the frauds not approved) count only these
 
 Usage (host; Kafka on 127.0.0.1:9092):
   python ml/tools/ab_report.py [--since 2026-11-20]

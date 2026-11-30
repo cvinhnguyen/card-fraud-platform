@@ -149,7 +149,7 @@ metadata:
   name: qwen3-8b
   namespace: agentgateway-system
 spec:
-  replicas: 1   # ponytail: one GPU, one llama.cpp (2 slots); more bridges add no capacity
+  replicas: 1   # one GPU, one llama.cpp (2 slots); more bridges add no capacity
   selector: {matchLabels: {app: qwen3-8b}}
   template:
     metadata:

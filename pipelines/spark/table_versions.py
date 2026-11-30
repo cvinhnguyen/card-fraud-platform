@@ -17,6 +17,7 @@ from pyspark.sql import SparkSession
 
 
 def version(spark: SparkSession, table: str) -> int:
+    """The current Delta version of the table."""
     return spark.sql(f"DESCRIBE HISTORY {table} LIMIT 1").first()["version"]
 
 
@@ -29,10 +30,11 @@ def tables(spark: SparkSession, names: list) -> list:
 
 
 def main(argv: list) -> None:
+    """save: print the current version of each table. restore: put each table back to its saved version."""
     spark = SparkSession.builder.appName("table_versions").getOrCreate()
-    if argv[0] == "save":
+    if argv[:1] == ["save"]:
         print("VERSIONS " + json.dumps({t: version(spark, t) for t in tables(spark, argv[1:])}))
-    elif argv[0] == "restore":
+    elif argv[:1] == ["restore"]:
         for table, v in json.loads(argv[1]).items():
             now = version(spark, table)
             if now == v:

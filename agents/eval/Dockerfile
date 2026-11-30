@@ -1,4 +1,6 @@
-# Runner of the agents' evaluations (run_eval.py, langfuse_gate.py), used by the CD pipelines and by hand.
+# Runner of the agents' evaluations: langfuse_gate.py for the data agents' deploy pipeline, and run_eval.py in agent
+# mode by hand.
+# The llm and down modes need generator/knowledge and chart/prompts, which the image does not copy.
 FROM python:3.13-slim
 RUN pip install --no-cache-dir langfuse==5.0.3
 WORKDIR /eval

@@ -1,4 +1,5 @@
-{{/* ClusterIP Service of the MCP server pods (port 8000): reached by agentgateway, Prometheus and NGINX only. */}}
+{{/* ClusterIP Service of the MCP server pods (port 8000). networkpolicy.yaml lets in agentgateway, Prometheus,
+     pods of this namespace (load tests) and, for the public card-data server only, NGINX. */}}
 apiVersion: v1
 kind: Service
 metadata:

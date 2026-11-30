@@ -1,21 +1,21 @@
 """Feast definitions of the card fraud model (Layer 2): entities, sources, feature views, feature service.
 
 Every source is a Delta table of the lakehouse, read by the Spark offline store:
-  card_txn_stats_daily  gold.feat_card_txn_stats_daily  DP3 (Spark), a row after each active day  TTL none
+  card_txn_stats_daily  gold.feat_card_txn_stats_daily  DP3, the gold-to-features Spark job        TTL none
   card_profile          gold.dim_card                   dbt, static card attributes                TTL none
   card_auth_realtime    gold.feat_card_auth_rt          Flink rt_features.py -> push jobs A / B    TTL 1 hour
   card_device           gold.feat_card_device           Flink device_seen.py -> push jobs A / B    TTL none
   fraud_request_features  on demand: the payment being scored (request) + the views above
 
-TTL = how old a value may be and still describe the card (docs/ml-platform/feature_store.md). One fact shapes the choices:
+TTL = how old a value may be and still describe the card (docs/ml-platform/feature_store.md).
 Feast's Redis lookup returns the stored value however old it is (TTL bounds the point-in-time join and the
 materialization window, not online reads). Any ageing the model must see is therefore done in the on-demand view,
 from the value's own timestamp, so training and serving age it the same way:
   - daily stats: none. DP3 writes a card's row the night after each day it was active; however old, it is the
     card's latest history. Its age is a feature (days_since_last_active) instead of a cut-off
-  - realtime: 1 hour, the longest window. The point-in-time join drops older rows (NULL); online, the on-demand
-    view turns a value older than its own window into 0 ("no authorization in the last 10 min / hour"), and NULL
-    into 0 the same way, so both paths give the model the same number
+  - realtime: 1 hour, the longest window. Offline, the point-in-time join drops older rows, so the value is NULL.
+    Online, Redis still returns the old value. The on-demand view turns both a NULL and a value older than its own
+    window into 0 ("no authorization in the last 10 min / hour"), so both paths give the model the same number
   - card attributes and "first time this card used this device" never expire
 Timestamps of every source are naive UTC wall clock (feature_store.yaml sets the Spark session to UTC).
 Non-ecom payments have no device: they use device_id "-", which never has a card_device row.
@@ -100,9 +100,9 @@ def fraud_request_features(df: pd.DataFrame) -> pd.DataFrame:
     avg = df["avg_amount_90d"].astype("float64")
     now = utc(df["request_ts"])
     ecom = df["channel"] == "ecom"
-    # Realtime values were computed at the card's previous authorization: "now" they still hold only within their
-    # window; past it there was no authorization in that window, i.e. 0. (Inside it, an upper bound: the oldest
-    # authorizations may have slid out since.)
+    # Realtime values were computed at the card's previous authorization. At request time a value is valid only
+    # inside its window. Past it, the card had no authorization in that window, so the value is 0. Inside it, the
+    # value is an upper bound: the oldest authorizations may have slid out of the window since.
     age_s = (now - utc(df["rt_ts"])).dt.total_seconds()
     for name, window_s in (("auth_count_10m", 600), ("amount_sum_1h", 3600), ("distinct_merchants_1h", 3600),
                            ("distinct_units_1h", 3600)):

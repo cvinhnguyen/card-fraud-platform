@@ -1,8 +1,8 @@
 """Kubeflow pipeline `train_fraud_model`: the notebook's 7 steps as container components (fraud_ml.steps).
 
-Every component runs the code image fraud/ml-train (library + Feast repo), so a step is reproducible and can be
-re-run alone. Steps pass S3 paths and the MLflow run id; data stays in the lakehouse. `train` is distributed:
-its pod is the Spark driver and starts `executors` executor pods, the XGBoost workers.
+Every component runs the code image ghcr.io/cvinhnguyen/fraud-ml-train (library + Feast repo), so a step is
+reproducible and can be re-run alone. Steps pass S3 paths and the MLflow run id; data stays in the lakehouse.
+`train` is distributed: its pod is the Spark driver and starts `executors` executor pods, the XGBoost workers.
 
 Releases (ml/pipelines/Jenkinsfile): the image ghcr.io/cvinhnguyen/fraud-ml-train:<git sha>, and a KFP pipeline
 version named <git sha> whose every step runs that image. The MLflow run of each training records the image (tag
@@ -106,7 +106,7 @@ def env(task, memory: str = "2Gi", cpu: str = "1"):
     task.set_env_variable("MLFLOW_TRACKING_URI", "http://mlflow:5000")
     task.set_env_variable("ML_IMAGE", IMAGE)
     # request < limit: without a request Kubernetes reserves the whole limit, and next to KFP's own pods (3.5 GiB
-    # requested) a 5 GiB step cannot be scheduled on the single 7.75 GiB node. One run at a time fits the limits.
+    # requested) the 6 GiB step cannot be scheduled on the single 7.75 GiB node. One run at a time fits the limits.
     task.set_memory_request("1Gi").set_memory_limit(memory).set_cpu_limit(cpu).set_caching_options(False)
     return task
 

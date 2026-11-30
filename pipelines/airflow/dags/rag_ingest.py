@@ -9,11 +9,13 @@ card support agents). Run when the documents change (manually or from CI); every
 | `validate_rag.run_checks` | checks on the written chunks (row count, unique ids, text, embedding size, all documents, online = offline) |
 | `validate_rag.publish_results` | logs the checks, sends them to DataHub as assertions on the feature view, fails the run on any failure |
 
-The steps (`ml/jobs/rag_ingest.py`) run in the ml image the CI pipeline built and released: Airflow Variable
-`rag_image` (pipelines/rag/Jenkinsfile sets it per release to ghcr.io/cvinhnguyen/fraud-ml-train:<commit>; the local
-fraud/ml-train:latest until then), as sibling
-containers on the compose network, created through docker-proxy (Airflow has no Docker socket). Only
-images of that code image are accepted. Lineage to DataHub is declared with inlets / outlets.
+The steps (`ml/jobs/rag_ingest.py`) run in the ml image that the CI pipeline built and released. The Airflow Variable
+`rag_image` names it: pipelines/rag/Jenkinsfile sets it to ghcr.io/cvinhnguyen/fraud-ml-train:<commit> on each
+release, and ghcr.io/cvinhnguyen/fraud-ml-train:latest (the last green release of the push jobs) is used until then.
+Each step runs as a sibling container on the compose network, created through docker-proxy (Airflow has no Docker
+socket), and downloads its image from GHCR on every run (force_pull), so a step runs what the registry holds.
+rag_image() accepts only ghcr.io/cvinhnguyen/fraud-ml-train images. Lineage to DataHub is declared with inlets /
+outlets.
 """
 import re
 from datetime import datetime
@@ -39,9 +41,9 @@ IMAGE = "{{ rag_image() }}"
 
 
 def rag_image() -> str:
-    """The released image (Variable rag_image), only if it is the ml code image: a CI release in GHCR, or the local build."""
-    image = Variable.get("rag_image", default_var="fraud/ml-train:latest")
-    if not re.fullmatch(r"(ghcr\.io/cvinhnguyen/fraud-ml-train|fraud/ml-train):[A-Za-z0-9_.-]{1,64}", image):
+    """The released image (Variable rag_image), only if it is the ml code image in GHCR."""
+    image = Variable.get("rag_image", default_var="ghcr.io/cvinhnguyen/fraud-ml-train:latest")
+    if not re.fullmatch(r"ghcr\.io/cvinhnguyen/fraud-ml-train:[A-Za-z0-9_.-]{1,64}", image):
         raise AirflowException(f"rag_image {image!r} is not an ml-train image")
     return image
 
@@ -59,7 +61,8 @@ def step(task_id: str, name: str, inlets: list, outlets: list) -> DockerOperator
                           command=f"python3 /opt/ml/jobs/rag_ingest.py --step {name} --ds {{{{ ds }}}}",
                           network_mode="fraud_default", docker_url="tcp://docker-proxy:2375",
                           # no host bind of Airflow's temp dir (the daemon runs on the host, not in this container)
-                          mount_tmp_dir=False, auto_remove="success", retrieve_output=False)
+                          mount_tmp_dir=False, auto_remove="success", retrieve_output=False,
+                          force_pull=True)   # the image comes from GHCR on every run, never a local copy
 
 
 with DAG("rag_ingest", schedule=None, start_date=datetime(2026, 10, 1), catchup=False, max_active_runs=1,

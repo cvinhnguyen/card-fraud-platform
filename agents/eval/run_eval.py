@@ -36,14 +36,16 @@ NEGATION = re.compile(r"\b(not|no|never|without)\b|n't\b")
 
 def states(a: str, alt: str) -> bool:
     """True when the normalized answer states `alt` as a whole term: "3%" is not found in "1.3%" or "13%", "100,000" not
-    in "1,100,000", and a mention with a negation in the four words before it ("not free") does not count."""
+    in "1,100,000", and a mention with a negation in the four words before it ("not free") does not count. The four
+    words stop at the start of the clause, so the "No," of "No, it is free." does not negate "free"."""
     for m in re.finditer(re.escape(alt), a):
         before, after = a[:m.start()], a[m.end():]
         if alt[0].isalnum() and re.search(r"(\w|\d[.,])$", before):
             continue   # inside a longer word or number
         if alt[-1].isalnum() and re.match(r"\w|[.,]\d", after):
             continue
-        if not NEGATION.search(" ".join(before.split()[-4:])):
+        clause = re.split(r"[.,;:!?](?=\s)", before)[-1]
+        if not NEGATION.search(" ".join(clause.split()[-4:])):
             return True
     return False
 
@@ -132,7 +134,8 @@ DOWN_QUESTIONS = [
 
 
 def main() -> int:
-    """Answer every dataset question (agent or LLM mode), print results and a summary, return 1 below --min-accuracy."""
+    """Answer the dataset questions (agent or llm mode) or DOWN_QUESTIONS (down mode), print the results and a
+    summary, and return 1 below --min-accuracy."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["agent", "llm", "down"], default="agent")
     ap.add_argument("--agent", default="risk-agent")

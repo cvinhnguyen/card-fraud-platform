@@ -66,19 +66,24 @@ class ModelClient:
         self.client = client or httpx.AsyncClient(timeout=timeout_s)
 
     async def predict(self, features: dict[str, float | None]) -> tuple[float, str, Thresholds]:
-        """Score of one feature vector, the model version that produced it and that version's thresholds (None when
-        the predictor does not send a valid pair, e.g. an image built before they were added).
+        """Score of one feature vector, the model version that produced it and that version's thresholds.
+        The thresholds are None when the predictor sends no complete pair (an image built before they were added), or
+        a pair that is out of order or outside [0, 1]. A non-numeric value raises ValueError, which the scorer treats
+        like any model error.
         The scorer's time budget cancels only the shield: the HTTP call itself ends under httpx's own timeouts and
         returns its connection. Cancelled mid-request, httpx calls left the pool exhausted after a load burst, and
         every later request fell back (model_timeout / PoolTimeout) until the API was restarted."""
         call = asyncio.ensure_future(self.client.post(self.url, json={"instances": [features]}))
-        call.add_done_callback(lambda c: c.cancelled() or c.exception())   # an abandoned call's error is not news
+        # when the scorer gives up on the call, nothing awaits it: reading its exception here stops asyncio from
+        # logging "Task exception was never retrieved"
+        call.add_done_callback(lambda c: c.cancelled() or c.exception())
         r = await asyncio.shield(call)
         r.raise_for_status()
         body = r.json()
         lo, hi = body.get("t_low"), body.get("t_high")
-        th = (float(lo), float(hi)) if lo is not None and hi is not None and 0 <= float(lo) <= float(hi) <= 1 else None
-        return float(body["predictions"][0]), str(body.get("model_version", "unknown")), th
+        thresholds = ((float(lo), float(hi))
+                      if lo is not None and hi is not None and 0 <= float(lo) <= float(hi) <= 1 else None)
+        return float(body["predictions"][0]), str(body.get("model_version", "unknown")), thresholds
 
     async def ready(self) -> bool:
         """The InferenceService answers its model-ready endpoint."""
@@ -87,7 +92,7 @@ class ModelClient:
 
 
 class PredictionLog:
-    """Fire-and-forget Kafka producer: logging never adds latency to (or fails) a scoring request."""
+    """Kafka producer of the prediction log: an outage adds at most 50 ms to a scoring request and never fails it."""
 
     def __init__(self, bootstrap: str, topic: str):
         """Producer is created on start() (needs the running event loop)."""
@@ -109,9 +114,10 @@ class PredictionLog:
             await self.producer.stop()
 
     async def send(self, record: dict, timeout_s: float = 0.05) -> None:
-        """Queue one record keyed by card_id (no await on the broker ack). aiokafka's send() waits when Kafka went away
-        after start (metadata, full buffer) and then raises: such a record is dropped and logged after timeout_s, so
-        a Kafka outage never delays or fails a decision."""
+        """Queue one record keyed by card_id without waiting for the broker's ack.
+        If Kafka goes away after start, aiokafka's send() waits for metadata or buffer space and then raises. This
+        method gives up after timeout_s and drops the record with a warning, so an outage adds at most timeout_s
+        (50 ms) to a decision and never fails it."""
         if not self.producer:
             return
         try:

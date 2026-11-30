@@ -26,7 +26,7 @@ EVENT_TS = {"card_authorizations": "auth_ts", "app_events": "event_ts"}   # topi
 
 def load(src: Path, replay_from: pd.Timestamp | None, limit: int | None) -> pd.DataFrame:
     """Events with received_ts >= replay_from, in arrival order.
-    ponytail: loads the whole stream into memory; read day by day if it outgrows RAM."""
+    It loads the whole stream into memory; read it day by day if it outgrows RAM."""
     df = pq.read_table(src, partitioning=None).to_pandas()   # no partition column
     if replay_from is not None:
         df = df[df.received_ts >= replay_from]
@@ -40,7 +40,8 @@ def main(args: argparse.Namespace) -> None:
     ts_cols = df.select_dtypes("datetime").columns
     out = df.assign(**{c: df[c].dt.strftime("%Y-%m-%d %H:%M:%S.%f").str[:-3] for c in ts_cols})
     values = out.to_json(orient="records", lines=True).splitlines()   # nulls stay null
-    stamps = ((df[EVENT_TS[args.topic]] - pd.Timestamp(0)) // pd.Timedelta(milliseconds=1)).tolist()   # naive = UTC, as Flink
+    # Kafka timestamps in ms; naive timestamps count as UTC, as in Flink.
+    stamps = ((df[EVENT_TS[args.topic]] - pd.Timestamp(0)) // pd.Timedelta(milliseconds=1)).tolist()
 
     errors, target = [], args.target or args.topic
     producer = Producer({"bootstrap.servers": "127.0.0.1:9092", "enable.idempotence": True, "linger.ms": 20,
@@ -62,9 +63,10 @@ def main(args: argparse.Namespace) -> None:
         pass
     finally:
         left = producer.flush(30)
-    print(f"sent {sent - left:,} of {len(df):,} events to {target} in {time.perf_counter() - t0:.1f}s")
-    if sent < len(df):
-        print(f'resume with --replay-from "{df.received_ts.iloc[sent]}"')
+    delivered = sent - left   # the `left` messages still queued are the last ones produced
+    print(f"sent {delivered:,} of {len(df):,} events to {target} in {time.perf_counter() - t0:.1f}s")
+    if delivered < len(df):
+        print(f'resume with --replay-from "{df.received_ts.iloc[delivered]}"')
     if errors or left:
         raise SystemExit(f"{len(errors)} delivery errors, {left} undelivered, first: {errors[:1]}")
 

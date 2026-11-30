@@ -1,10 +1,10 @@
-"""P9: the merchant join benchmark of skew_join.py (baseline / salting / AQE / broadcast) on the 100 GB offline
-dataset (generator/generate_scale.py), one timed run per method (a run is a full pass over the data), AQE skew
-threshold back at Spark's 256 MB default.
+"""The 100 GB scale test of the merchant join (docs/performance/scale_100g.md): the skew_join.py benchmark (baseline /
+salting / AQE / broadcast) on the offline dataset of generator/generate_scale.py. One timed run per method (a run is a
+full pass over the data), with the skew threshold of AQE (adaptive query execution) back at Spark's 256 MB default.
 
-Reads the raw export, not a deduplicated silver table: the silver dedup (a window over all 4.1B rows, every column
-shuffled) measured about 1 h per 1% of the data on the 8 GB Docker VM, so ~4 days, and the 2% duplicates do not
-change the skew. Only the join key and one value column are read (Parquet column pruning), so a run shuffles 2
+Reads the raw export, not a deduplicated silver table. The silver dedup (a window over all 4.1B rows, every column
+shuffled) measured about 1 h per 1% of the data on the 8 GB Docker VM, so ~4 days in all, and the 2% duplicates do
+not change the skew. Only the join key and one value column are read (Parquet column pruning), so a run shuffles 2
 of the export's 13 columns. Kept apart from the 1 GB pipeline: own prefix, nothing written.
 
 Usage (repo root; batch profile up, nothing else running on the worker):

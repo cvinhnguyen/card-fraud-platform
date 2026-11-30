@@ -45,8 +45,8 @@ class FeatureReader:
 
 class KnowledgeBase:
     """Chunks of the bank's documents from the knowledge base's online store. A read waits at most timeout_s; the
-    worker thread of a read that timed out still finishes in the background (ponytail: threads cannot be cancelled;
-    a statement timeout in Postgres would end them too)."""
+    worker thread of a read that timed out still finishes in the background. Python cannot cancel a thread; a
+    statement timeout in Postgres would also stop it."""
     timeout_s = 5.0
 
     def __init__(self, repo: str, timeout_s: float = 5.0):

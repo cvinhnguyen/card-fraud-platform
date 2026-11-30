@@ -25,9 +25,10 @@ RUN python -m venv /opt/venvs/datahub && /opt/venvs/datahub/bin/pip install --no
 RUN python -m venv /opt/venvs/feast && /opt/venvs/feast/bin/pip install --no-cache-dir "feast[redis,postgres]==0.66.0" \
       "mlflow-skinny==3.16.1" "xgboost-cpu==3.2.0" "scikit-learn==1.7.2" "kfp==2.17.0" "deltalake==0.25.5" \
     && /opt/venvs/feast/bin/pip install --no-cache-dir --no-deps "delta-spark==4.4.1"
-# Test suites of the packages go, except two that are code: dbt/include/*/macros/materializations/tests holds the `test`
-# materialization and get_where_subquery (without it every dbt test fails to compile), and numpy 2 imports
-# numpy._core.tests._natype at run time (numpy.testing, pulled by scipy / xgboost). Both found by the P9 functional run.
+# Delete the bytecode caches and the packages' test suites. The tests folders of dbt and numpy stay, because they
+# hold code. dbt/include/*/macros/materializations/tests has the `test` materialization and get_where_subquery;
+# without it every dbt test fails to compile. numpy 2 imports numpy._core.tests._natype at run time (numpy.testing,
+# pulled by scipy / xgboost).
 RUN find /opt/venvs -depth \( -name __pycache__ -o \( -name tests -not -path "*/site-packages/dbt/*" \
       -not -path "*/site-packages/numpy/*" \) \) -type d \
       -exec rm -rf {} + \
@@ -50,9 +51,12 @@ RUN mkdir -p /opt/spark/conf /opt/airflow/dbt-artifacts && chown airflow:0 /opt/
 COPY --from=venvs --chown=airflow:0 /opt/venvs /opt/venvs
 
 USER airflow
-# One layer. The Spark provider without its dependencies: it declares pyspark (340 MB) but SparkSubmitOperator only
-# calls the spark-submit binary; delta-spark (no deps) for `from delta.tables import` in the drivers. DataHub listener 1.5.0.x: the last line for Airflow 2, matching the server
-# (v1.5.0.6; 1.5.0.6 itself pins a sqlglotc build no longer on PyPI, so 1.5.0.17).
+# One layer for all of these packages.
+# The Spark provider comes without its dependencies: it declares pyspark (340 MB), but SparkSubmitOperator only
+# calls the spark-submit binary.
+# delta-spark, also without dependencies, gives the drivers `from delta.tables import`.
+# The DataHub listener stays on 1.5.0.x, the last line for Airflow 2, to match the server (v1.5.0.6). 1.5.0.6 itself
+# pins a sqlglotc build that is no longer on PyPI, so it is 1.5.0.17.
 # Docker provider 4.4.5 (the last for Airflow 2.10): the RAG DAG runs its steps in the CI-built ml image.
 RUN pip install --no-cache-dir "apache-airflow==2.10.5" "acryl-datahub-airflow-plugin==1.5.0.17" \
       "apache-airflow-providers-docker==4.4.5" \

@@ -65,8 +65,8 @@ class CardFeatures(KeyedProcessFunction):
     """Per card: the last KEEP ms of authorizations in state; features over [ts - window, ts] of the new one."""
 
     def open(self, ctx: RuntimeContext):
-        # ponytail: static map loaded once; a broadcast stream of ref_province_mapping if it changes at runtime
         """Per-card state: the authorizations of the last KEEP ms (pickled list, TTL 2 h)."""
+        # Static map, loaded once. Use a broadcast stream of ref_province_mapping if it can change at runtime.
         with open(MAPPING, encoding="utf-8") as f:
             rows = list(csv.DictReader(f))
         self.unit = {r["old_province_name"]: r["new_unit_name"] for r in rows}

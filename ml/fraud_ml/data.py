@@ -27,6 +27,7 @@ KEY = "transaction_id"
 LABEL = "is_fraud"
 WEIGHT = "sample_weight"
 ROW_HASH = "row_hash"   # training-set table only: hash of every column but the key (incremental MERGE)
+LABEL_TAG = "label_as_of="   # userMetadata prefix of a label commit (see label_version)
 
 
 # `VERSION AS OF` must still work when a registered model is old: Delta refuses time travel to a version older than
@@ -53,9 +54,9 @@ def delta_version(spark: SparkSession, path: str) -> int:
 
 @dataclass
 class TrainingDataService:
-    """Builds the training set of one pipeline run. The labels are read at a pinned Delta version; the versions of the
-    feature tables at step 1 are recorded for MLflow, while Feast reads their latest version in step 2 (a commit in
-    between would not show in the recorded versions)."""
+    """Builds the training set of one pipeline run. The labels are read at a pinned Delta version. Step 1 records the
+    versions of the feature tables for MLflow, but Feast reads their latest version in step 2, so a commit in
+    between would not show in the recorded versions."""
 
     spark: SparkSession
     label_as_of: dt.date
@@ -66,8 +67,9 @@ class TrainingDataService:
         """Version of gold.label_transaction written by the build_labels run as of `label_as_of` (or the last one
         before it). build_labels tags each commit with userMetadata label_as_of=D."""
         hist = (DeltaTable.forPath(self.spark, LABELS).history().select("version", "userMetadata")
-                .where(F.col("userMetadata").startswith("label_as_of=")).collect())
-        ok = [(r.version, r.userMetadata) for r in hist if dt.date.fromisoformat(r.userMetadata[12:]) <= self.label_as_of]
+                .where(F.col("userMetadata").startswith(LABEL_TAG)).collect())
+        ok = [(r.version, r.userMetadata) for r in hist
+              if dt.date.fromisoformat(r.userMetadata.removeprefix(LABEL_TAG)) <= self.label_as_of]
         if not ok:
             raise ValueError(f"no label version as of {self.label_as_of}")
         return max(ok)[0]
@@ -119,11 +121,11 @@ class TrainingDataService:
 
         Rows match on the key AND a hash of every other column: an unchanged row matches and stays where it is; a
         new or changed row is inserted, a row gone (or the old copy of a changed one) is deleted. With deletion
-        vectors a delete only marks the row, so a version stores the inserted rows plus small DV files. Without
-        them Delta rewrote every file of the table on each MERGE (all 108 files when the windows moved by 18 days;
-        all 3 for a 1-day shift with 15k rows changed)."""
+        vectors a delete only marks the row, so a version stores the inserted rows plus small deletion-vector files.
+        Without them each MERGE rewrites every file of the table (measured: all 108 files when the windows moved by
+        18 days; all 3 for a 1-day shift with 15k rows changed)."""
         cols = [c for c in df.columns if c != KEY]
-        # ponytail: 64-bit hash; a collision between a row's old and new values would miss that one update
+        # The hash is 64-bit: a collision between a row's old and new values would miss that one update.
         sdf = self.spark.createDataFrame(df).withColumn(ROW_HASH, F.xxhash64(*cols))
         keep_history(self.spark, path)
         if not DeltaTable.isDeltaTable(self.spark, path):

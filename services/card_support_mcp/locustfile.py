@@ -1,8 +1,10 @@
-"""Load test of the Web API that pulls data by id (MCP server card-data), in the mix an agent working a chat calls
-it: card lookups and policy chunks over REST, plus the same card lookup over MCP (JSON-RPC tools/call), so the MCP
-layer's overhead shows up next to the plain REST call (report: --html <file>). Card ids come from CARDS_FILE (one per
-line, real cards so Redis lookups hit) or are random. NEW_CONNECTION=1 opens a new connection per request, like many
-separate clients: kube-proxy balances connections, so a kept-alive connection never reaches a pod added by KEDA.
+"""Load test of the Web API that pulls data by id (MCP server card-data), with the calls an agent makes in a chat.
+Each user looks up cards and policy chunks over REST, plus the same card lookup over MCP (JSON-RPC tools/call). The
+MCP layer's overhead then shows next to the plain REST call. Add --html <file> for a report.
+Card ids come from CARDS_FILE, one per line: real cards, so the Redis lookups hit. Without it the ids are random and
+match no real card, so every lookup answers 404.
+NEW_CONNECTION=1 opens a new connection per request, like many separate clients. kube-proxy balances connections, so
+a kept-alive connection never reaches a pod added by KEDA.
 Usage: locust -f services/card_support_mcp/locustfile.py --host http://card-data-mcp:8000 --headless -u 10 -r 5 -t 2m
 """
 import os

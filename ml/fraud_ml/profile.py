@@ -39,6 +39,8 @@ def psi_against(profile: dict, df: pd.DataFrame) -> dict[str, float]:
             continue
         live = pd.to_numeric(df[c], errors="coerce").astype("float64").map(lambda v: _bin(v, spec["edges"]))
         a, e = live.value_counts(normalize=True).to_dict(), spec["shares"]
-        out[c] = float(sum((max(a.get(b, 0), EPS) - max(e.get(b, 0), EPS)) * math.log(max(a.get(b, 0), EPS) / max(e.get(b, 0), EPS))
+        # PSI = sum over bins of (live - expected) * ln(live / expected), each share floored at EPS: ln(0) is undefined
+        out[c] = float(sum((max(a.get(b, 0), EPS) - max(e.get(b, 0), EPS))
+                           * math.log(max(a.get(b, 0), EPS) / max(e.get(b, 0), EPS))
                            for b in set(a) | set(e)))
     return out

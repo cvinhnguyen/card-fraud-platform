@@ -1,7 +1,6 @@
 """Histogram of the label delay (days from transaction to dispute) -> docs/images/label_delay.svg.
 
 Run after generate.py: python docs/diagrams/label_delay.py
-ponytail: hand-written SVG, no plotting library; one chart does not justify matplotlib.
 """
 from pathlib import Path
 
@@ -24,7 +23,7 @@ median, p95 = np.median(delay), np.percentile(delay, 95)
 W, H, L, R, T, B = 760, 340, 56, 20, 64, 44   # canvas and plot margins
 pw, ph = W - L - R, H - T - B
 step = 100 if counts.max() < 1000 else 250
-ymax = -(-counts.max() // step) * step
+ymax = -(-counts.max() // step) * step   # round up to a multiple of step
 x = lambda d: L + d / 60 * pw
 y = lambda c: T + ph - c / ymax * ph
 

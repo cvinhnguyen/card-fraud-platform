@@ -1,5 +1,6 @@
-# Generator configuration. Every share/rate lives here, not in code,
-# so the same pipeline can be benchmarked at different skew levels.
+# Generator configuration: volumes, skews, problem rates and dates, so the same pipeline can be
+# benchmarked at different skew levels. Smaller shares (customer profiles, the card and merchant mix,
+# travel, reversals, attacker steps) are fixed in generate.py and app_events.py.
 
 seed: 42
 output_dir: data/source          # relative to repo root; gitignored
@@ -15,15 +16,16 @@ volume:                          # ~1 GB of source data; `generate.py --scale 0.
   n_sessions: 2200000            # app sessions, ~2.5 events each
 
 trends:
-  atm_decline_per_year: 0.17     # ATM share of card payments shrinks yearly (SBV 2025: ATM volume -17.3% YoY);
-                                 # the lost share goes to non-top merchants, so the top-10 skew stays fixed
+  atm_decline_per_year: 0.17     # ATM share of card payments shrinks yearly; State Bank of Vietnam (SBV) 2025:
+                                 # ATM volume -17.3% year on year. The lost share goes to non-top merchants,
+                                 # so the top-10 skew stays fixed
 
 skew:
   merchant:
     top_n_merchants: 10
-    top_share: 0.70              # primary: join skew
+    top_share: 0.70              # main skew: the top merchants' share of payments (skewed joins on merchant_id)
   txn_city:                      # shares on the 34 new units (new_unit_name)
-    Ho Chi Minh: 0.60            # secondary: storage layout / hot key
+    Ho Chi Minh: 0.60            # second skew: a hot city for the storage layout and the Flink hot key
     Ha Noi: 0.18
     Da Nang: 0.05
     others: 0.17                 # Zipf-like tail over the remaining 31 units
@@ -119,7 +121,7 @@ schema_evolution:                # Decision 2345/QĐ-NHNN + Circular 18/2024/TT-
     atm: {pin: 1.0}
   three_ds_version: {"2.2.0": 0.85, "2.1.0": 0.15}   # ecom only
 
-# Super merchants: 70% of transactions. ATM merchants use mcc 6011.
+# Super merchants: the top_n_merchants that share skew.merchant.top_share of payments.
 super_merchants:
 # Names are generic on purpose: synthetic data, no real brands.
   - {name: E-Wallet A Top-up, mcc: 6540, is_online: true}

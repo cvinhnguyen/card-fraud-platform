@@ -1,8 +1,8 @@
-// CI/CD of the batch pipelines: the Airflow DAGs (DP1-DP3, feast_materialize, drift_monitoring, datahub_metadata),
-// the Spark jobs (pipelines/spark), dbt (pipelines/dbt) and the ml/ code those DAGs run. lint -> unit tests -> every
-// DAG imports in the Airflow image with its tasks -> dbt parse -> release -> the scheduler parses it -> run DP2 silver
-// and read its checks. Runs when that code changed (Jenkins polls main), or by hand. Needs Airflow (profile orch) and
-// Spark (profile batch) up.
+// CI/CD of the batch pipelines: the Airflow DAGs (DP1-DP3, the data pipelines from the core banking sources to
+// features, plus feast_materialize, drift_monitoring and datahub_metadata), the Spark jobs (pipelines/spark), dbt
+// (pipelines/dbt) and the ml/ code those DAGs run. lint -> unit tests -> every DAG imports in the Airflow image
+// with its tasks -> dbt parse -> release -> the scheduler parses it -> run DP2 silver and read its checks. Runs when
+// that code changed (Jenkins polls main), or by hand. Needs Airflow (profile orch) and Spark (profile batch) up.
 //
 // Release design. Airflow and the Spark drivers it starts read the code through one symlink, /opt/release/current,
 // in the volume fraud_batch_release (AIRFLOW__CORE__DAGS_FOLDER and the Variables spark_jobs_dir, dbt_project_dir,
@@ -128,9 +128,9 @@ pipeline {
         }
         stage('Run + checks') {
           // one real run on the new release: DP2 silver (Spark job + Great Expectations). It runs with the conf
-          // check_only, so its publish is skipped: a rerun on bronze silver already has must not start gold, whose
-          // checks rightly expect a new day of rows. Gold, features and materialize meet the release on the next real
-          // night (common.py, publish).
+          // check_only, so its publish is skipped. This run reloads bronze that silver already holds, and publishing
+          // it would start gold, whose checks expect a new day of rows. Gold, features and materialize meet the
+          // release on the next real night (common.py, publish).
           steps {
             withCredentials([usernamePassword(credentialsId: 'airflow-admin', usernameVariable: 'AF_USER', passwordVariable: 'AF_PW')]) {
               sh '''
@@ -169,13 +169,13 @@ pipeline {
   }
   post {
     unsuccessful {   // failed or aborted: an abort after the deploy rolls back too
-      // a failed check after the switch: back to the release that ran before, and the Variable with it; the silver
-      // tables the check run wrote go back to their versions before it (Delta RESTORE). The failed
-      // check run is deleted too: the DAGs use depends_on_past, so a failed run would hold back every later run of
-      // the DAG, the nightly ones included, until someone cleared it (Jenkins' log keeps what it did)
+      // Delta RESTORE puts the silver tables the check run wrote back to their versions before it.
+      // The failed check run is deleted. The DAGs use depends_on_past, so a failed run would hold back every later
+      // run of the DAG, the nightly ones included, until someone cleared it. Jenkins' log keeps what it did.
+      // After the switch, current and the Variable batch_release go back to the release that ran before.
       withCredentials([usernamePassword(credentialsId: 'airflow-admin', usernameVariable: 'AF_USER', passwordVariable: 'AF_PW')]) {
         sh '''
-          if [ -s silver-versions.json ]; then   # the data too: silver back to its versions before the check run
+          if [ -s silver-versions.json ]; then
             git show HEAD:pipelines/spark/table_versions.py | docker exec -i spark-master sh -c 'cat > /tmp/table_versions.py'
             docker exec spark-master /opt/spark/bin/spark-submit /tmp/table_versions.py restore "$(cat silver-versions.json)" \
               2>/dev/null | grep -E 'restored|still at' \

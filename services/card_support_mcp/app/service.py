@@ -7,7 +7,7 @@ wires only the adapters its tools use (app/main.py SERVERS); the others stay Non
   score       fraud score of a payment the customer describes, from the Fraud Scoring API (ML inference)   fraud-score
 """
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Protocol
 
 from app import logic
@@ -53,10 +53,11 @@ class CardSupportService:
         if all(x is None for x in v.values()):
             return CardData(card_id=card_id, found=False)
         daily = {k: v.get(k) for k in DailyStats.model_fields if k != "last_active_day"}
+        stats_ts = logic.as_utc(v.get("stats_ts"))   # midnight after the last day the stats cover
         return CardData(
             card_id=card_id, found=True,
             profile=Profile(**{k: v.get(k) for k in Profile.model_fields}),
-            daily=DailyStats(**daily, last_active_day=logic.as_utc(v.get("stats_ts"))),
+            daily=DailyStats(**daily, last_active_day=None if stats_ts is None else stats_ts - timedelta(days=1)),
             realtime=Realtime(**logic.realtime_now(v, v.get("rt_ts"), self.clock())))
 
     async def chunk(self, chunk_id: str) -> Chunk | None:

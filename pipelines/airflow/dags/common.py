@@ -1,8 +1,8 @@
-"""Pieces shared by the DP1-DP3 DAGs: Spark tasks, the validate stage and how one pipeline's output starts the next.
+"""Pieces shared by the DAGs in this folder: Spark tasks, the validate stage and how one pipeline's output starts the next.
 
-Nothing here names a host or holds a credential. Hosts and secrets are Airflow connections (spark_lakehouse,
-lakehouse_s3, core_banking_db, spark_thrift), paths are Airflow variables; both are rendered at run time, so parsing
-a DAG never touches the metadata database. Data never goes through XCom, only the path of a results file.
+Nothing here names a host or holds a credential. Hosts and secrets are Airflow connections and paths are Airflow
+Variables, all created by setup_airflow.py. Both are rendered at run time, so parsing a DAG never touches the
+metadata database. Data never goes through XCom, only the path of a results file.
 """
 import json
 import os
@@ -34,19 +34,19 @@ RELEASE = release_of(__file__)
 RELEASE_TAG = f"release:{RELEASE}"   # on every batch DAG: what the scheduler parsed (Jenkins waits for it)
 
 # depends_on_past: every load is incremental (labels as of ds, MERGE by export date), so day D must not run before
-# day D-1 succeeded. Without it a failed D-1 let D run first and D-1's labels were then skipped as already written.
+# day D-1 succeeded. Without it, D can run before a failed D-1, and D-1's labels are then skipped as already written.
 DEFAULT_ARGS = {"owner": "data-platform", "retries": 1, "retry_delay": timedelta(minutes=2), "depends_on_past": True}
 
-# How the pipelines start. No pipeline starts another one. Each ends with publish(<zone>), an Airflow dataset event
-# that says "this zone has a new checked version for business day D", and the pipeline that reads the zone is
-# scheduled on that dataset. So a pipeline depends on the table it reads, never on the pipeline that writes it: any
-# writer that publishes the zone starts it, and it can also be started by hand at any time, because it reads the last
-# committed Delta version and never a half-written one.
+# No pipeline starts another one. Each ends with publish(<zone>), an Airflow dataset event that says "this zone has a
+# new checked version for business day D". The pipeline that reads the zone is scheduled on that dataset. So a
+# pipeline depends on the table it reads, never on the pipeline that writes it. Any writer that publishes the zone
+# starts it. It can also be started by hand at any time, because it reads the last committed Delta version, never a
+# half-written one.
 BRONZE, SILVER, GOLD, FEATURES = (Published(f"lakehouse://{zone}") for zone in ("bronze", "silver", "gold", "features"))
 # Business day of a run: the day carried by the dataset event that started it, or the run's own ds when it is
-# scheduled (DP1) or started by hand. Each published version starts its own run; only versions published within one
-# scheduler loop share a run, which then takes the newest day (Airflow gives the events unsorted, so they are
-# sorted by time; the loads are incremental, so no row is skipped).
+# scheduled (DP1, the source-to-bronze DAG) or started by hand. Each published version starts its own run.
+# Versions published within one scheduler loop share a run, which takes the newest day. Airflow gives the events
+# unsorted, so DAY_EXPR sorts them by time. The loads are incremental, so no row is skipped.
 # The day is rendered into shell commands and Spark arguments, and a dataset event can also be posted through the
 # Airflow API with any text in it. ds_format parses the value as YYYY-MM-DD and writes it back, so anything that is
 # not a date fails the task while it renders, before a command runs.
@@ -71,7 +71,8 @@ def publish(zone: Published):
     return announce(DAY)
 
 # The Spark driver runs in the scheduler container and reads S3 / JDBC credentials from its environment.
-# bronze.raw_transactions is in the lakeFS repository `bronze` (bucket s3a://bronze/ in spark-defaults.conf): lakeFS keys.
+# bronze.raw_transactions is in the lakeFS repository `bronze` (bucket s3a://bronze/ in spark-defaults.conf), so the
+# driver also needs the lakeFS keys.
 S3_ENV = {"AWS_ACCESS_KEY_ID": "{{ conn.lakehouse_s3.login }}", "AWS_SECRET_ACCESS_KEY": "{{ conn.lakehouse_s3.password }}",
           "LAKEFS_ACCESS_KEY_ID": "{{ conn.lakefs.login }}", "LAKEFS_SECRET_ACCESS_KEY": "{{ conn.lakefs.password }}"}
 CORE_DB_ENV = {
@@ -90,7 +91,7 @@ FEAST_ENV = {
     "PYTHONPATH": f"/opt/spark/python/lib/pyspark.zip:/opt/spark/python/lib/py4j-0.10.9.9-src.zip:{CODE}/ml",
 }
 SPARK_CONF = {
-    # ponytail: 1.5 GB executors (2 GB in spark-defaults) so a pipeline run fits next to DataHub in the 8 GB Docker VM
+    # 1.5 GB executors (2 GB in spark-defaults) so a pipeline run fits next to DataHub in the 8 GB Docker VM
     "spark.executor.memory": "1536m",
     # OpenLineage names its jobs after this: every table in DataHub shows which DAG's job produced it
     "spark.openlineage.appName": "{{ dag.dag_id }}",
@@ -180,7 +181,7 @@ def validate(suite: str, args: list[str] | None = None) -> TaskGroup:
     return group
 
 
-# Write-Audit-Publish on lakeFS (EDAI-1 novel idea, docs/data-platform/novel_lakefs_wap.md): a DP1 run appends the nightly export on its
+# Write-Audit-Publish on lakeFS (docs/data-platform/novel_lakefs_wap.md): a DP1 run appends the nightly export on its
 # own branch, the checks read that branch, and only a run that passed is merged into main, where the metastore table
 # bronze.raw_transactions points.
 LAKEFS_REPO = "bronze"

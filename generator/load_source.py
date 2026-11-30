@@ -1,10 +1,11 @@
-"""Load generated source data into "another department".
+"""Load generated source data into the stores that stand in for another department's systems.
 
   core_banking/*.parquet          -> Postgres database `core_banking` (tables recreated)
   core-banking-export/...parquet  -> SeaweedFS bucket `core-banking-export` (files overwritten)
   generator/knowledge/*.md        -> SeaweedFS bucket `bank-documents` (the bank's card documents, Layer 3 RAG source)
 
-All stores belong to the source side; our pipelines (DP1, rag_ingest) only read from them.
+All stores belong to the source side; our pipelines (DP1, which ingests to bronze, and rag_ingest) only
+read from them.
 Usage: python generator/load_source.py [--config generator/config.yaml] [--part core_banking|exports|documents]
 """
 import argparse
@@ -65,7 +66,7 @@ def upload_exports(env: dict[str, str], export_root: Path) -> None:
     keys = [f.relative_to(export_root).as_posix() for f in files]
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(lambda fk: s3.upload_file(str(fk[0]), BUCKET, fk[1]), zip(files, keys)))
-    # ponytail: objects from an earlier, longer run are not deleted; empty the bucket if the period shrinks.
+    # Objects from an earlier, longer run are not deleted; empty the bucket if the period shrinks.
     pages = s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET, Prefix="transactions/")
     found = {o["Key"] for p in pages for o in p.get("Contents", [])}
     assert set(keys) <= found, f"{len(set(keys) - found)} files missing in s3://{BUCKET}"

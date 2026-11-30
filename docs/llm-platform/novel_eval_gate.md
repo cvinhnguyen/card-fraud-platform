@@ -1,14 +1,16 @@
 # Novel idea: an evaluation gate in the agents' CD (Langfuse experiments)
 
-The data agents' pipeline scores the risk agent it just deployed on fixed questions with known facts, records each run
-as a Langfuse experiment (two per deploy, side by side), and rolls back below a threshold, because an LLM agent can
-pass every test, deploy cleanly and still get worse. New beyond the EDAI course: evaluation-driven deployment of LLM
-agents (offline evals as a gate in continuous delivery, CD), and Langfuse datasets and experiments (the course used
-Langfuse for tracing and prompt management only).
+A large language model (LLM) agent can pass every test, deploy cleanly and still get worse. So the data agents'
+pipeline scores the risk agent it just deployed on fixed questions with known facts, and rolls the release back below a
+threshold. It records each run as a Langfuse experiment, two per deploy, side by side.
+
+The EDAI course, which this project is coursework for, did not cover evaluation-driven deployment of LLM agents, where
+offline evals gate each release in continuous delivery (CD). It used Langfuse for tracing and prompt management only;
+this gate also uses Langfuse datasets and experiments.
 
 | | |
 |---|---|
-| Code | [`agents/eval/langfuse_gate.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/agents/eval/langfuse_gate.py), [`agents/Jenkinsfile.data-agents`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/agents/Jenkinsfile.data-agents), [`agents/eval/dataset.jsonl`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/agents/eval/dataset.jsonl), [`agents/eval/Dockerfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/agents/eval/Dockerfile) |
+| Code | [`agents/eval/langfuse_gate.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/eval/langfuse_gate.py), [`agents/Jenkinsfile.data-agents`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/Jenkinsfile.data-agents), [`agents/eval/dataset.jsonl`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/eval/dataset.jsonl), [`agents/eval/Dockerfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/eval/Dockerfile) |
 | Runs on | Jenkins job `card-support-data-agents`, stage "Eval gate (Langfuse experiment)": the runner image `fraud/agent-eval:ci` on the `kind` network, asking the risk agent in kind namespace `kagent` through the gateway |
 | Reads | Langfuse prompt `card-support/risk-agent` (label `production`); `agents/eval/dataset.jsonl` (20 questions) |
 | Writes | Langfuse dataset `card-support/risk-agent` (items, one experiment per run, `accuracy` scores); `helm rollback` of release `card-support-data-agents` below the bar |
@@ -74,14 +76,14 @@ after the eval found answers that gave up without a search (step 6):
 
 ### 2 and 3. The pipeline deploys the prompt and smoke-tests the agent
 
-[`agents/Jenkinsfile.data-agents`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/agents/Jenkinsfile.data-agents):
+[`agents/Jenkinsfile.data-agents`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/Jenkinsfile.data-agents):
 
 1. Pulls the production prompts with
-   [`agents/fetch_prompts.sh`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/agents/fetch_prompts.sh).
+   [`agents/fetch_prompts.sh`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/fetch_prompts.sh).
 2. Validates the chart: `helm lint`, then Helm's server-side dry run (`helm upgrade --dry-run=server`).
-3. Deploys with `helm upgrade --atomic` ([Jenkinsfile.data-agents L57-L62](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/agents/Jenkinsfile.data-agents#L57-L62))
+3. Deploys with `helm upgrade --atomic` ([Jenkinsfile.data-agents L59-L68](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/Jenkinsfile.data-agents#L59-L68))
    and waits with `agents/wait_ready.sh` until kagent reports each Agent's new generation Ready.
-4. Asks each agent one question through the gateway ([Jenkinsfile.data-agents L68-L90](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/agents/Jenkinsfile.data-agents#L68-L90)).
+4. Asks each agent one question through the gateway ([Jenkinsfile.data-agents L69-L91](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/Jenkinsfile.data-agents#L69-L91)).
 5. Runs the eval gate.
 
 The stage view of the deploys of 2026-10-24: #35 passed the gate in 6 min 25 s, #37 failed it after 5 min 52 s
@@ -92,20 +94,20 @@ runs with nothing to deploy:
 
 ### 4. The eval dataset is a Langfuse dataset
 
-[`agents/eval/dataset.jsonl`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/agents/eval/dataset.jsonl)
+[`agents/eval/dataset.jsonl`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/eval/dataset.jsonl)
 has 20 card-policy questions over four of the five bank documents (none from `faq`), each with the facts a correct
 answer must state, in several accepted spellings ("100,000" / "100000" / "100.000"). The gate upserts them into the
 Langfuse dataset `card-support/risk-agent`, idempotent by item id ([`agents/eval/langfuse_gate.py`
-L35-L41](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/agents/eval/langfuse_gate.py#L35-L41)):
+L35-L41](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/eval/langfuse_gate.py#L35-L41)):
 
 ![Langfuse dataset card-support/risk-agent: each item is a question with the expected facts and the document it comes from](../images/eval_dataset.png)
 
 ### 5. The deployed agent answers the dataset as an experiment
 
-[`agents/eval/langfuse_gate.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/agents/eval/langfuse_gate.py)
+[`agents/eval/langfuse_gate.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/eval/langfuse_gate.py)
 (Langfuse Python SDK 5.0.3, `dataset.run_experiment`) asks the risk agent each question over A2A through the gateway.
 An item evaluator scores `accuracy` 1 or 0 (every expected fact stated), a run evaluator averages
-([langfuse_gate.py L43-L52](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/agents/eval/langfuse_gate.py#L43-L52)):
+([langfuse_gate.py L43-L52](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/eval/langfuse_gate.py#L43-L52)):
 
 ```python
 def task(*, item, **kwargs):
@@ -121,13 +123,13 @@ def average(*, item_results, **kwargs):
 ```
 
 The runner is a small image
-([`agents/eval/Dockerfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/agents/eval/Dockerfile));
-Jenkins holds only the Langfuse keys and the A2A key. The same dataset drives the A/B evaluations
-([`agents/eval/run_eval.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/agents/eval/run_eval.py),
-[A/B testing](ab_testing.md)). The stage runs it twice (`--repeats 2`,
-[Jenkinsfile.data-agents L102-L108](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/agents/Jenkinsfile.data-agents#L102-L108))
+([`agents/eval/Dockerfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/eval/Dockerfile)),
+and its container gets only the Langfuse keys and the A2A key. The same dataset drives the A/B evaluations
+([`agents/eval/run_eval.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/eval/run_eval.py),
+[ab_testing.md](ab_testing.md)). The stage runs it twice (`--repeats 2`,
+[Jenkinsfile.data-agents L103-L109](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/Jenkinsfile.data-agents#L103-L109))
 and passes at a mean of at least `EVAL_MIN_ACCURACY = 0.6`
-([Jenkinsfile.data-agents L19](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/agents/Jenkinsfile.data-agents#L19)).
+([Jenkinsfile.data-agents L20](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/Jenkinsfile.data-agents#L20)).
 Build #32: run 1 0.90, run 2 0.95, mean 0.93, pass, coordinator pipeline started:
 
 ![Jenkins console of card-support-data-agents #32: run 2/2 accuracy 0.95, accuracy 0.93 over 2 runs of 20 questions (gate 0.60): pass, then the coordinator pipeline is scheduled](../images/eval_console_pass.png)
@@ -153,7 +155,7 @@ the agent taking the prompt's exit without searching ([Problem](#problem)), the 
 
 Below 0.6 the stage fails the build, and the failure handler runs `helm rollback` to the previous revision
 ([`agents/Jenkinsfile.data-agents`](../../agents/Jenkinsfile.data-agents)), so the coordinator pipeline does not run
-([Jenkinsfile.data-agents L115-L118](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/agents/Jenkinsfile.data-agents#L115-L118)).
+([Jenkinsfile.data-agents L116-L119](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/Jenkinsfile.data-agents#L116-L119)).
 In the builds shown, the gate stage ran the rollback itself, with the same result. Build #20:
 
 ![Jenkins console of card-support-data-agents #20: accuracy 0.58 (gate 0.60): FAIL, helm rollback card-support-data-agents, Rollback was a success](../images/eval_console_fail.png)
@@ -188,17 +190,22 @@ The release history:
 
 - #20 caught a problem the gate was not written for: the deploy was fine, but the LLM A/B canary under it
   ([A/B testing](ab_testing.md)) failed a quarter of the answers, so the release stopped before the coordinator.
-- #27: an eval that cannot finish counts as failed, so the release went back to the revision running before.
 - #37 caught a tool-layer fault: for 28 s no fraud-score pod was Ready and the risk agent failed the 22 questions in
   that window ([agents.md](agents.md#gotchas)). #40 ran the same deploy on a healthy platform: 0.90 and 0.95.
 - #32 and #35, after the move to three MCP servers ([agents.md](agents.md#the-three-mcp-servers)), lost no quality.
 
 ### Why two runs of 20 questions
 
-The agent samples at temperature 0.8, and a run of 12 questions moved by one or two answers between runs (v1: 0.58 to
+The agent samples at temperature 0.8, and a run of 12 questions moved by one or two answers between runs (v1: 0.67 and
 0.83). The bar of 0.6 sat one question below 0.67 (8 of 12), so an unchanged deploy could be rolled back by chance
 (binomial: 28 % of runs for an agent right 70 % of the time). 40 answers bring that to 6 %, almost nothing for v2
 (about 0.9), without lowering the bar that caught build #20.
+
+## Gotchas
+
+- A build fails with no accuracy, or stops in the eval gate: a Jenkins restart or a PC crash cut the eval off. An eval
+  that cannot finish counts as failed, so build #27 rolled the release back to the revision running before. #39 stopped
+  when the PC crashed during its eval, and #40 ran the same deploy again by hand.
 
 ## Limits
 

@@ -65,9 +65,10 @@ async def test_prediction_log_record_is_json_with_iso_timestamps(scorer, fake_lo
 @pytest.mark.parametrize("stage", ["features", "model"])
 async def test_stage_latency_is_observed(stage):
     hist = STAGE.labels(stage)
-    count, total = hist._sum.get(), sum(b.get() for b in hist._buckets)
+    sum_before, count_before = hist._sum.get(), sum(b.get() for b in hist._buckets)
     await make_scorer().score(req())
-    assert sum(b.get() for b in hist._buckets) == total + 1 and 0 <= hist._sum.get() - count < 1.0   # a duration
+    # one more observation, and the sum grew by its duration (under 1 s)
+    assert sum(b.get() for b in hist._buckets) == count_before + 1 and 0 <= hist._sum.get() - sum_before < 1.0
 
 
 async def test_fallback_is_logged_with_cause_request_and_error(caplog):

@@ -3,13 +3,13 @@
 The rest of the platform checks who calls what (gateway API keys, NetworkPolicies, Vault); this checks what runs.
 The MCP (Model Context Protocol) servers' pipeline, like the model server's, signs every image with a key only CI
 holds ([cosign](https://github.com/sigstore/cosign)). A [Kyverno](https://kyverno.io) admission policy refuses a Pod
-in `card-support` unless its image comes from GHCR (`ghcr.io/cvinhnguyen`) with a valid signature, and pins it to the
-verified digest. Not covered in the EDAI course: software supply-chain security (image signing and signature
-verification at admission).
+in `card-support` unless its image comes from GHCR (GitHub Container Registry, `ghcr.io/cvinhnguyen`) with a valid
+signature, and pins it to the verified digest. The EDAI course does not cover software supply-chain security (signing
+images and checking them at admission).
 
 | | |
 |---|---|
-| Code | [`infra/k8s/supply-chain.sh`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/supply-chain.sh), [`infra/k8s/supply-chain/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/supply-chain), [`services/card_support_mcp/Jenkinsfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/card_support_mcp/Jenkinsfile) (stage "Sign image (cosign)") |
+| Code | [`infra/k8s/supply-chain.sh`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/supply-chain.sh), [`infra/k8s/supply-chain/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/edbe2a6/infra/k8s/supply-chain), [`services/card_support_mcp/Jenkinsfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/services/card_support_mcp/Jenkinsfile) (stage "Sign image (cosign)") |
 | Runs on | signing: Jenkins (compose profile `cicd`) with cosign v2.6.5 in its image; admission: Kyverno 1.19.1 in kind namespace `kyverno`, policy on namespace `card-support` |
 | Reads | images in GHCR (`ghcr.io/cvinhnguyen`, public packages) |
 | Writes | one signature artifact (`sha256-<digest>.sig`) per signed image, in the same registry |
@@ -40,11 +40,13 @@ flowchart LR
 
 1. The pipeline pushes the image to GHCR and signs its digest; the signature sits next to the image
    ([Pieces](#pieces)).
-2. The public key, in the repo, is written into a Kyverno policy on `card-support`.
+2. The public key, in the repo, is written into a Kyverno policy on `card-support` ([Pieces](#pieces)).
 3. A new Pod there must use the platform registry and a signature that verifies; any other image is refused
    ([Admission](#admission)).
-4. Kyverno replaces the tag with the verified digest, so the Pod runs exactly the checked bytes even if the tag moves.
-5. CI signs before it deploys; the policy is the second line, for anything that bypasses the pipeline.
+4. Kyverno replaces the tag with the verified digest, so the Pod runs exactly the checked bytes even if the tag moves
+   ([Admission](#admission)).
+5. CI signs before it deploys; the policy is the second line, for anything that bypasses the pipeline
+   ([Proof](#proof)).
 
 ## Run it
 
@@ -64,7 +66,7 @@ helm uninstall kyverno -n kyverno                         # remove after the dem
 ## Problem
 
 The MCP servers in `card-support` serve card data, and two (card-data, policy-rag) hold the online stores' passwords ([`infra/k8s/secrets.sh`
-L65-L69](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/secrets.sh#L65-L69)).
+L70-L74](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/secrets.sh#L70-L74)).
 Before this change the cluster ran whatever image a Deployment named, next to the customers' card data.
 
 - The registry of that time (compose service `registry:3` on `127.0.0.1:5001`) asked for no login.
@@ -77,23 +79,23 @@ Before this change the cluster ran whatever image a Deployment named, next to th
 | Piece | Where | Role |
 |---|---|---|
 | private key | `infra/.secrets/cosign.key` (gitignored), encrypted with `COSIGN_PASSWORD` from `infra/.env` | signs in CI |
-| public key | [`infra/k8s/supply-chain/cosign.pub`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/supply-chain/cosign.pub) | written into the policy |
-| signing script | [`infra/k8s/supply-chain.sh`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/supply-chain.sh) `sign <repo> <tag>` | signs one image by digest |
-| policy | [`infra/k8s/supply-chain/signed-images.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/supply-chain/signed-images.yaml) on Kyverno | admits or refuses Pods in `card-support` |
+| public key | [`infra/k8s/supply-chain/cosign.pub`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/supply-chain/cosign.pub) | written into the policy |
+| signing script | [`infra/k8s/supply-chain.sh`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/supply-chain.sh) `sign <repo> <tag>` | signs one image by digest |
+| policy | [`infra/k8s/supply-chain/signed-images.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/supply-chain/signed-images.yaml) on Kyverno | admits or refuses Pods in `card-support` |
 
 `COSIGN_PASSWORD` comes from
 [`infra/make_env.py`
-L45](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/make_env.py#L45).
+L45](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/make_env.py#L45).
 Jenkins gets key and password as the credentials `cosign-key` and `cosign-password`, from Docker secrets
 ([`infra/docker-compose.yaml`
-L846-L847](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/docker-compose.yaml#L846-L847)),
+L849-L850](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/docker-compose.yaml#L849-L850)),
 through [`infra/jenkins/casc.yaml`
-L28-L29](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/jenkins/casc.yaml#L28-L29).
+L28-L29](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/jenkins/casc.yaml#L28-L29).
 
 ### Signing
 
 [`infra/k8s/supply-chain.sh`
-L15-L31](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/supply-chain.sh#L15-L31)
+L17-L33](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/supply-chain.sh#L17-L33)
 looks up the tag's digest in GHCR (`docker buildx imagetools inspect`) and signs
 `ghcr.io/cvinhnguyen/<repo>@<digest>` with cosign v2.6.5; the key reaches cosign only through its environment
 (`--key env://COSIGN_KEY`). In Jenkins, cosign is in the Jenkins image and pushes with the pipeline's
@@ -103,7 +105,7 @@ signature is a separate artifact in the same package; nothing goes to the public
 ### Admission
 
 Kyverno 1.19.1 (chart 3.9.1, only the admission controller:
-[`infra/k8s/supply-chain/kyverno-values.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/supply-chain/kyverno-values.yaml))
+[`infra/k8s/supply-chain/kyverno-values.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/supply-chain/kyverno-values.yaml))
 enforces two rules:
 
 | Rule | What it requires |
@@ -112,7 +114,7 @@ enforces two rules:
 | `signed-by-ci` | `verifyImages`: required, signature by `cosign.pub`, `mutateDigest` + `verifyDigest` |
 
 [`infra/k8s/supply-chain/signed-images.yaml`
-L14-L31](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/supply-chain/signed-images.yaml#L14-L31):
+L14-L31](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/supply-chain/signed-images.yaml#L14-L31):
 
 ```yaml
 - name: platform-registry-only
@@ -145,10 +147,10 @@ screenshots show; since 2026-11-21 the steps run against `ghcr.io/cvinhnguyen` (
 ### 1. CI signs the image it built
 
 In
-[`services/card_support_mcp/Jenkinsfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/card_support_mcp/Jenkinsfile)
+[`services/card_support_mcp/Jenkinsfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/services/card_support_mcp/Jenkinsfile)
 the stage "Sign image (cosign)" sits between "Build + push image" and "Deploy"
 ([`services/card_support_mcp/Jenkinsfile`
-L58-L68](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/card_support_mcp/Jenkinsfile#L58-L68)):
+L60-L70](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/services/card_support_mcp/Jenkinsfile#L60-L70)):
 
 ```groovy
 stage('Sign image (cosign)') {
@@ -183,7 +185,7 @@ and `cosign verify` with the repo's public key, in the cosign container on the c
 
 `sh infra/k8s/supply-chain.sh` installs Kyverno and the policy
 ([`infra/k8s/supply-chain.sh`
-L33-L36](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/k8s/supply-chain.sh#L33-L36)).
+L35-L38](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/supply-chain.sh#L35-L38)).
 In `card-support`, `signed-by-ci` then refuses a pushed but unsigned image ("no signatures found"), and
 `platform-registry-only` refuses `alpine:3` from another registry before any signature check:
 
@@ -229,5 +231,5 @@ the digest CI signed in step 1:
 - The code packages are public; a bank would keep them private, as `fraud-predictor` (the model) already is.
 - `kyverno.io/v1 ClusterPolicy` is deprecated in Kyverno 1.19 for `ImageValidatingPolicy` (CEL, the Common Expression
   Language); it still enforces, and the migration rewrites this one file.
-- The agents run kagent's published images, not ours to sign; Kyverno could verify them against the kagent project's
-  keys the same way.
+- The agents run images the kagent project publishes, which our CI does not sign; Kyverno could verify them against
+  the kagent project's keys the same way.

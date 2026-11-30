@@ -32,7 +32,7 @@ class DailyStats(BaseModel):
     ecom_ratio_90d: float | None = None
     foreign_txn_ratio_90d: float | None = None
     dispute_count_180d: int | None = None
-    last_active_day: datetime | None = None   # stats_ts: the night the stats were written
+    last_active_day: datetime | None = None   # the card's last day with a payment or a dispute
 
 
 class Realtime(BaseModel):

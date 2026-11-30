@@ -3,19 +3,23 @@
   overview           the whole platform: every pipeline as a frame with its tasks in order, the stores between
                      them, the services and the people who use them
   system-layers-1-2  system diagram of Layers 1 + 2: every box is a deployable unit; arrows follow the data and
-                     carry it as a label, numbered per flow with one colour per flow (rubric of the README diagram)
+                     carry it as a label, numbered per flow with one colour per flow
   system-layer-3     system diagram of Layer 3, same rules: agents, gateway, model servers, RAG ingest, CI/CD,
                      observability
   deployment         where every unit runs: host, Docker Desktop VM (compose profiles), kind cluster (namespaces),
                      internet
+  cicd               CI/CD on its own page: what starts a release, then the 11 Jenkins pipelines by where
+                     they deploy (Docker Compose, kind), each as its steps, its check and its rollback
 
-A box shows a name, a logo and at most a few short bullets: what a part does is told mostly by the arrows, the tasks
-drawn inside a pipeline frame, and the tables under each picture. Logos: logos.json, each a data URI (Devicon, Simple Icons, the CNCF
-and LF AI artwork repositories, the projects' own repositories). Coordinates are explicit: the script warns when an
-arrow crosses a box or a label overlaps one, so a layout change is checked before anyone looks at the picture.
+A box shows a name, a logo and at most a few short bullets. The arrows, the tasks drawn inside a pipeline frame and
+the tables under each picture say most of what a part does. Logos: logos.json, each a data URI (Devicon, Simple
+Icons, the CNCF and LF AI artwork repositories, the projects' own repositories). Coordinates are explicit: the script
+warns when an arrow crosses a box or a label overlaps one, so a layout change is checked before anyone looks at the
+picture.
 
 Usage: python docs/diagrams/platform.py [name ...]  ->  docs/images/platform-<name>.svg (+ .png through headless
-       Chrome, if found) for every view (or only the named ones), and the arrow tables of docs/architecture.md.
+       Chrome or Edge, if found) for every view (or only the named ones). It also prints the arrow tables to paste
+       into docs/architecture.md.
 """
 import json
 import shutil
@@ -145,6 +149,7 @@ def icon(name, x, y, size=20, color=INK):
               '<path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
         "lineage": '<circle cx="5" cy="6" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="12" r="2.5"/>'
                    '<path d="M7.5 6.5L16.5 11M7.5 17.5L16.5 13"/>',
+        "key": '<circle cx="7.5" cy="16.5" r="4.5"/><path d="M10.7 13.3L21 3M17 7l3 3M14.5 9.5l2.5 2.5"/>',
     }[name]
     return (f'<svg x="{x}" y="{y}" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" '
             f'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">{glyph}</svg>')
@@ -293,13 +298,18 @@ def chain(x, y, w, steps, vertical=True, up=False) -> tuple[str, list]:
     return "\n".join(s), rows
 
 
-def pframe(x, y, w, h, name, when="", accent="") -> str:
-    """Dashed frame of one pipeline (or job group): its name, and what starts it, top left."""
+FRAME_LOGO = 28   # a pipeline frame's logo, top right: the unit it releases
+
+
+def pframe(x, y, w, h, name, when="", accent="", logo="") -> str:
+    """Dashed frame of one pipeline (or job group): its name, and what starts it, top left; its logo top right."""
     s = [f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="12" fill="#ffffff" fill-opacity="0.55" '
          f'stroke="{accent or INK2}" stroke-width="1.2" stroke-dasharray="5 4"/>',
          t(x + 12, y + 18, name, 10.5, accent or INK, "start", 700, mono=True, spacing=0.06)]
     if when:
         s.append(t(x + 12, y + 33, when, 11, INK2, "start"))
+    if logo:
+        s.append(icon(logo, x + w - 12 - FRAME_LOGO, y + 8, FRAME_LOGO))
     return "\n".join(s)
 
 
@@ -420,7 +430,7 @@ def markers() -> str:
         f'markerUnits="userSpaceOnUse"><path d="M9,0 L0,4 L9,8 z" fill="{INK2}"/></marker>' + \
         "".join(f'<marker id="ah-back-{k}" markerWidth="9" markerHeight="8" refX="1" refY="4" orient="auto" '
                 f'markerUnits="userSpaceOnUse"><path d="M9,0 L0,4 L9,8 z" fill="{v[2]}"/></marker>'
-                for k, v in ALL_FLOWS.items())   # the answer end of a call
+                for k, v in ALL_FLOWS.items())   # reversed heads, drawn at the reply end of a request
 
 
 def panel(x, y, w, h, title, fill, stroke, dashed=False, note=""):
@@ -527,8 +537,8 @@ def system_layers_1_2():
         Arrow("S", 5, "approve / step_up / decline", [api.left(0.68), B["card"].right(0.68)], 0.5, "d",
               desc="Decision by the two thresholds; rule fallback when the model is late or down"),
         Arrow("S", 6, "decision + features", [api.bottom(0.12), (api.x + 20, 248), (c(1) + 85, 248), kafka.top(85 / kafka.w)],
-              0.55, desc="Every decision is logged to Kafka topic fraud_predictions, the record of decisions (scoring never waits "
-                         "on it)"),
+              0.55, desc="Every decision is logged to Kafka topic fraud_predictions, the record of decisions (a Kafka outage "
+                         "adds at most 50 ms, then the record is dropped; the decision never fails)"),
         Arrow("R", 1, "card payments", [B["card"].right(0.9), (GAPX, B["card"].y + BH * 0.9), (GAPX, kafka.y + 30),
                                    kafka.left(30 / kafka.h)], 0.5, "l",
               desc="Every authorization (retries included) to Kafka topic card_authorizations (generator/producer.py replays "
@@ -791,6 +801,7 @@ def system_layer_3():
               desc="Agent pipelines fetch the prompt labelled production for each agent"),
         Arrow("C", 3, "image + signature", [b["jenkins"].bottom(0.8), (o2 + 136, jb + 60), (2180, jb + 60),
                                             (2180, q(5) + 42), b["registry"].right()],
+              # badge on the drop at x 2180, 36 px under the row-1 boxes: path length up to there / total length
               (60 + 2180 - o2 - 136 + q(1) + BH + 36 - jb - 60) / (60 + 2180 - o2 - 136 + q(5) + 42 - jb - 60 + 42), "l",
               desc="MCP pipeline: tests (coverage gate 90 %), mutation test, image build, push to ghcr.io, cosign signature"),
         Arrow("C", 4, "signed image", [b["registry"].top(110 / BW), (o3 + 110, r3_bot + 30), (gr - 26, r3_bot + 30),
@@ -811,7 +822,8 @@ def system_layer_3():
                                             (2200, q(5) + BH + 28), (x2 + 146, q(5) + BH + 28), b["airflow"].bottom(146 / BW)],
               0.62, "d", desc="RAG pipeline: sets Variable rag_image to the new image, triggers rag_ingest (Airflow REST API)"),
         Arrow("O", 1, "gateway\nmetrics", [(gr, g_top + 42), b["prom"].left(42 / BH)],
-              desc="Gateway metrics: requests per route and backend, LLM tokens, time to first token, PII guardrail hits"),
+              desc="Gateway metrics: requests per route and backend, LLM tokens, time to first token, PII (personal data) "
+                   "guardrail hits"),
         Arrow("O", 2, "tool metrics", [(gr, q(3) + 42), (o1 + 85, q(3) + 42), b["prom"].bottom()], 0.3, "d",
               desc="MCP servers' metrics (one ServiceMonitor each): calls, failures and latency per tool"),
         Arrow("O", 3, "time\nseries", [b["prom"].right(), b["grafana"].left()], side="d",
@@ -821,7 +833,8 @@ def system_layer_3():
         Arrow("O", 5, "2 to 4\nreplicas", [b["keda"].left(), (fx + fw, q(1) + 42)], side="u",
               desc="KEDA sets each agent's replicas between 2 and 4"),
         Arrow("O", 6, "trace spans", [(fx + fw - 20, fy), (fx + fw - 20, fy - 16), (o2 + 85, fy - 16), b["jaeger"].top()],
-              0.6, "u", desc="Agents send spans over OTLP; the gateway's spans join the same traces (one conversation: about 20)"),
+              0.6, "u", desc="Agents send spans over OTLP (the OpenTelemetry protocol); the gateway's spans join the same "
+                             "traces (one conversation: about 20)"),
     ]
 
     W = 2240
@@ -1097,7 +1110,7 @@ def deployment():
 
 
 # ---------------------------------------------------------------- overview
-NOVEL = "#c2255c"   # the four novel ideas: raspberry, >= 15 OKLab x100 from every flow colour (dataviz validator)
+NOVEL = "#c2255c"   # the four novel ideas: raspberry, >= 15 OKLab x100 from every flow colour
 # The flows of the overview's arrows (colours of FLOWS / FLOWS3). Training and release is also dashed: its purple is
 # close to the streaming blue for deutan readers, so the dash tells them apart without colour.
 OVERVIEW_FLOWS = {
@@ -1117,7 +1130,7 @@ def novel_tag(xr, y, text="NOVEL IDEA") -> str:
     w = text_w(text, 8.5, True, 0.06) + 14
     return (f'<rect x="{xr - w}" y="{y}" width="{w}" height="16" rx="8" fill="{NOVEL}"/>'
             + t(xr - w / 2, y + 11.3, text, 8.5, "#ffffff", "middle", 700, mono=True, spacing=0.06))
-KINDS = {   # kind of a box on the overview -> fill, outline
+KINDS = {   # kind of a box -> fill, outline (overview, deployment and CI/CD diagrams)
     "out": ("#f1f2f4", "#8a91a3"),       # a system outside the platform
     "job": ("#edf7ee", "#5fa66c"),       # a pipeline or job: it processes data
     "svc": ("#ffffff", "#8a93a6"),       # a service: it answers requests
@@ -1162,25 +1175,33 @@ def info(x, y, w, title, tech="", bullets=(), kind="svc", ico="", novel="", pad=
     return "\n".join(s), Box(x, y, w, h, title)
 
 
-def overview():
-    """The front page, for a reader who does not know the project: few boxes, each with its name, its technology and
-    what it does in plain bullets; an arrow goes from the part that sends data (or a call) to the part that receives
-    it, with what moves written on it. Details of every step are on the system diagrams."""
-    W = 2640
-    body, arrows = [], []
+def bot(*bs):
+    """Bottom edge of the lowest of these boxes: the next row starts under it."""
+    return max(b.y + b.h for b in bs)
 
-    def box(x, y, w, title, tech="", bullets=(), kind="svc", ico="", novel="", pad=0):
+
+def mid(b):
+    return b.y + b.h / 2
+
+
+class Page:
+    """One picture's boxes (body) and arrows, drawn over the boxes, with the drawing calls the overview and the CI/CD
+    picture share. F[0] is the flow of the arrows drawn next; f= overrides it for one arrow."""
+
+    def __init__(self, flow="B", tag_logos=None):
+        self.body, self.arrows, self.F = [], [], [flow]
+        self.tag_logos = tag_logos or {}   # a step's tool -> the logo drawn in its tag (CI/CD); none: text only
+
+    def box(self, x, y, w, title, tech="", bullets=(), kind="svc", ico="", novel="", pad=0):
         """Draw one component and return its Box."""
         svg, b = info(x, y, w, title, tech, bullets, kind, ico, novel, pad)
-        body.append(svg)
+        self.body.append(svg)
         return b
 
-    F = ["B"]   # the flow of the arrows drawn next; f= overrides it for one arrow
-
-    def link(pts, label="", lx=None, ly=None, anchor=None, halo=PANEL, both=False, f=None, ctl=False):
+    def link(self, pts, label="", lx=None, ly=None, anchor=None, halo=PANEL, both=False, f=None, ctl=False):
         """An arrow from sender to receiver (both = a call and its answer on one line), in the colour of its flow;
         ctl = dotted: a start signal, no data moves. Without lx/ly the label sits at the middle of the longest segment."""
-        f = f or F[0]
+        f = f or self.F[0]
         color = ALL_FLOWS[f][2]
         if label and lx is None:
             a, b = max(zip(pts, pts[1:]), key=lambda s: abs(s[1][0] - s[0][0]) + abs(s[1][1] - s[0][1]))
@@ -1191,34 +1212,28 @@ def overview():
                 lx, ly, anchor = a[0] + 8, (a[1] + b[1]) / 2 + 4 - 7 * n, anchor or "start"
         d = path_d(pts)
         back = f' marker-start="url(#ah-back-{f})"' if both else ""
-        arrows.append("\n".join([
+        self.arrows.append("\n".join([
             f'<path d="{d}" fill="none" stroke="{halo}" stroke-width="7"/>',
             f'<path d="{d}" fill="none" stroke="{color}" stroke-width="2"'
             f'{CTL if ctl else DASH.get(f, "")} marker-end="url(#ah-{f})"{back}/>',
             *[t(lx, ly + 14 * i, ln, 11.5, INK, anchor, halo=halo) for i, ln in enumerate(label.split("\n")) if ln]]))
 
-    def dot(x, y, f=None):
+    def dot(self, x, y, f=None):
         """Where one arrow branches off another."""
-        arrows.append(f'<circle cx="{x}" cy="{y}" r="3.5" fill="{ALL_FLOWS[f or F[0]][2]}"/>')
+        self.arrows.append(f'<circle cx="{x}" cy="{y}" r="3.5" fill="{ALL_FLOWS[f or self.F[0]][2]}"/>')
 
-    def bot(*bs):
-        """Bottom edge of the lowest of these boxes: the next row starts under it."""
-        return max(b.y + b.h for b in bs)
-
-    def mid(b):
-        return b.y + b.h / 2
-
-    def flow(x, y, w, name, when, steps, halo=PANEL):
+    def flow(self, x, y, w, name, when, steps, halo=PANEL, logo=""):
         """A pipeline drawn as its steps, top to bottom, inside a dashed frame. A step (text, artifact) names what it
         hands to the next step, written on the arrow between them. A step (question, yes, no) is a check: the
-        question, then both outcomes side by side, yes on the right; no = None when a failed check only stops the
-        run (one outcome, under the question). A step ("||", [texts]) is tasks that run at the same time: one row
+        question, then both outcomes side by side, yes on the right (a next step goes on from yes); no = None when a
+        failed check only stops the run (one outcome, under the question). A step ("||", [texts]) is tasks that run at the same time: one row
         each, no arrow between them, joined on the right into the next step. A step text "what|engine" gets the
-        engine that runs it as a tag on its right (Airflow only starts the steps). Returns (frame, step boxes)."""
+        engine that runs it as a tag on its right (Airflow only starts the steps), with its logo when tag_logos has
+        one. logo = the frame's logo, top right. Returns (frame, step boxes)."""
         def lines_of(text, rw, kind="job"):
             """The wrapped lines of a step, its engine tag and the tag's width."""
             text, _, tag = text.partition("|")
-            pw = text_w(tag, 9.5, True) + 12 if tag else 0
+            pw = text_w(tag, 9.5, True) + 12 + (15 if tag in self.tag_logos else 0) if tag else 0
             return wrap(text, rw - (44 if kind == "check" else 20) - (pw + 6 if tag else 0), 12.5), tag, pw
 
         def rect(rx, ry, rw, text, kind="job", h=None):
@@ -1227,74 +1242,92 @@ def overview():
             if kind == "check":                    # a decision: white, with pointed ends
                 pts = [(rx + 14, ry), (rx + rw - 14, ry), (rx + rw, ry + h / 2), (rx + rw - 14, ry + h), (rx + 14, ry + h),
                        (rx, ry + h / 2)]
-                body.append(f'<polygon points="{" ".join(f"{a},{b}" for a, b in pts)}" fill="#ffffff" stroke="{INK2}" '
+                self.body.append(f'<polygon points="{" ".join(f"{a},{b}" for a, b in pts)}" fill="#ffffff" stroke="{INK2}" '
                             f'stroke-width="1.3"/>')
             else:
                 fill, stroke = KINDS[kind]
-                body.append(f'<rect x="{rx}" y="{ry}" width="{rw}" height="{h}" rx="7" fill="{fill}" stroke="{stroke}" '
+                self.body.append(f'<rect x="{rx}" y="{ry}" width="{rw}" height="{h}" rx="7" fill="{fill}" stroke="{stroke}" '
                             f'stroke-width="1.2"/>')
             y0 = ry + h / 2 - 8 * (len(lines) - 1) + 4.5
             tx = rx + (rw - (pw + 6 if tag else 0)) / 2  # the text centres in what the tag leaves
-            body.extend(t(tx, y0 + 16 * i, ln, 12.5, INK) for i, ln in enumerate(lines))
+            self.body.extend(t(tx, y0 + 16 * i, ln, 12.5, INK) for i, ln in enumerate(lines))
             if tag:
                 px = rx + rw - (18 if kind == "check" else 7) - pw
-                body.extend([f'<rect x="{px}" y="{ry + h / 2 - 8}" width="{pw}" height="16" rx="8" fill="#ffffff" '
-                             f'stroke="{INK2}" stroke-width="0.8"/>', t(px + pw / 2, ry + h / 2 + 3.5, tag, 9.5, INK2, mono=True)])
+                lg = 15 if tag in self.tag_logos else 0
+                self.body.extend([f'<rect x="{px}" y="{ry + h / 2 - 8}" width="{pw}" height="16" rx="8" fill="#ffffff" '
+                             f'stroke="{INK2}" stroke-width="0.8"/>', t(px + lg + (pw - lg) / 2, ry + h / 2 + 3.5, tag, 9.5,
+                                                                        INK2, mono=True)])
+                if lg:
+                    self.body.append(icon(self.tag_logos[tag], px + 5, ry + h / 2 - 6, 12))
             return Box(rx, ry, rw, h, text)
 
-        frame = len(body)
-        body.append("")                            # the frame, drawn under its steps once its height is known
+        frame = len(self.body)
+        self.body.append("")                            # the frame, drawn under its steps once its height is known
         cy, prev, out, plab = y + 46, None, [], ""
+        sx = None                                   # after a check with two outcomes the run goes on from yes
         for st in steps:
             if isinstance(st, tuple) and st[0] == "||":   # parallel tasks: rows, a join bus on the right
                 bx, rows = x + w - 18, []
-                body.append(t(x + 14, cy + 8, f"these {len(st[1])} run at the same time", 11.5, INK2, "start"))
+                self.body.append(t(x + 14, cy + 8, f"these {len(st[1])} run at the same time", 11.5, INK2, "start"))
                 cy += 20
                 for text in st[1]:
                     rows.append(rect(x + 12, cy, w - 46, text))
                     cy = bot(rows[-1]) + 12
                 jy = cy + 4                         # the bus turns under the last row, to the middle
                 for r in rows:
-                    arrows.append(f'<path d="M{r.x + r.w},{mid(r)} H{bx}" fill="none" stroke="{ALL_FLOWS[F[0]][2]}" '
+                    self.arrows.append(f'<path d="M{r.x + r.w},{mid(r)} H{bx}" fill="none" stroke="{ALL_FLOWS[self.F[0]][2]}" '
                                   f'stroke-width="2"/>')
-                arrows.append(f'<path d="M{bx},{mid(rows[0])} V{jy} H{x + w / 2}" fill="none" '
-                              f'stroke="{ALL_FLOWS[F[0]][2]}" stroke-width="2"/>')
+                self.arrows.append(f'<path d="M{bx},{mid(rows[0])} V{jy} H{x + w / 2}" fill="none" '
+                              f'stroke="{ALL_FLOWS[self.F[0]][2]}" stroke-width="2"/>')
                 out += rows
                 prev, cy, plab = Box(x + w / 2, jy, 0, 0, ""), jy + 26, ""
             elif isinstance(st, tuple) and len(st) > 2 and st[2] is None:   # a check whose failure only stops the run
                 q, yes = st[:2]
                 qb = rect(x + 12, cy, w - 24, q, "check")
                 if prev:
-                    link([(x + w / 2, bot(prev)), (x + w / 2, qb.y)], plab, halo=halo)
+                    ax = x + w / 2 if sx is None else sx
+                    self.link([(ax, bot(prev)), (ax, qb.y)], plab, halo=halo)
                 yb = rect(x + 12, bot(qb) + 28, w - 24, yes)
-                link([(x + w / 2, bot(qb)), (x + w / 2, yb.y)], "yes", halo=halo)
+                self.link([(x + w / 2, bot(qb)), (x + w / 2, yb.y)], "yes", halo=halo)
                 out += [qb, yb]
-                prev, cy, plab = yb, bot(yb) + 18, ""
+                prev, cy, plab, sx = yb, bot(yb) + 18, "", None
             elif isinstance(st, tuple) and len(st) > 2:
                 q, yes, no, *left = st              # a fourth item "yes left": yes goes on the side its arrow leaves
                 qb = rect(x + 12, cy, w - 24, q, "check")
                 if prev:
-                    link([(x + w / 2, bot(prev)), (x + w / 2, qb.y)], plab, halo=halo)
+                    ax = x + w / 2 if sx is None else sx
+                    self.link([(ax, bot(prev)), (ax, qb.y)], plab, halo=halo)
                 hw = (w - 36) / 2
                 hh = 16 + 16 * max(len(lines_of(s, hw)[0]) for s in (yes, no))
                 oy = bot(qb) + 28
                 xn, xy = (x + 24 + hw, x + 12) if left else (x + 12, x + 24 + hw)
                 nb = rect(xn, oy, hw, no, "job", hh)
                 yb = rect(xy, oy, hw, yes, "job", hh)
-                link([(nb.x + hw / 2, bot(qb)), (nb.x + hw / 2, oy)], "no", halo=halo)
-                link([(yb.x + hw / 2, bot(qb)), (yb.x + hw / 2, oy)], "yes", halo=halo)
+                self.link([(nb.x + hw / 2, bot(qb)), (nb.x + hw / 2, oy)], "no", halo=halo)
+                self.link([(yb.x + hw / 2, bot(qb)), (yb.x + hw / 2, oy)], "yes", halo=halo)
                 out += [qb, nb, yb]
-                prev, cy = nb, oy + hh + 18
+                prev, cy, plab, sx = nb, oy + hh + 18, "", yb.x + hw / 2
             else:
                 text, art = st if isinstance(st, tuple) else (st, "")
                 b = rect(x + 12, cy, w - 24, text)
                 if prev:
-                    link([(x + w / 2, bot(prev)), (x + w / 2, b.y)], plab, halo=halo)
+                    ax = x + w / 2 if sx is None else sx
+                    self.link([(ax, bot(prev)), (ax, b.y)], plab, halo=halo)
                 out.append(b)
-                prev, cy, plab = b, bot(b) + (34 if art else 18), art
+                prev, cy, plab, sx = b, bot(b) + (34 if art else 18), art, None
         fb = Box(x, y, w, cy - 6 - y, name)
-        body[frame] = pframe(x, y, w, fb.h, name, when)
+        self.body[frame] = pframe(x, y, w, fb.h, name, when, logo=logo)
         return fb, out
+
+
+def overview():
+    """The front page, for a reader who does not know the project. It has few boxes, each with its name, its
+    technology and what it does in plain bullets. An arrow goes from the part that sends data (or a call) to the part
+    that receives it, with what moves written on it. Details of every step are on the system diagrams."""
+    W = 2640
+    p = Page()
+    body, arrows, F = p.body, p.arrows, p.F
+    box, link, dot, flow = p.box, p.link, p.dot, p.flow
 
     # ================================================================ Layer 1: the data platform
     # Airflow on top: it starts each pipeline (dotted arrow, no data); a pipeline never starts another one
@@ -1673,247 +1706,240 @@ def overview():
 
 
 # ---------------------------------------------------------------- CI/CD
-def cicd():
-    """CI/CD on its own page, so the overview keeps to the data. Top: the path every release shares. Then the two
-    releases a reviewer asks about first, as flows: the model release (KServe) and the agent release (system prompts).
-    Last: one row per other pipeline, grouped by layer."""
-    W = 2400
-    body, arrows = [], []
-    T = ALL_FLOWS["T"][2]
+# One Jenkins pipeline per deployable unit, grouped by where it deploys. Each is (name, "Jenkins job · what starts
+# it", the logo of the unit it releases, steps[, index of the step with the novel-idea pill]), steps as in Page.flow:
+# "what|tool" puts the tool that runs the step on its right, with the tool's logo (TAG_LOGOS); the last step is the
+# check: (question, yes = live with its version, no = the version before comes back).
+BUILD = "Build the image, push it to GHCR|Docker"
+BUILD_GONE = "Build, push to GHCR; drop the local copy|Docker"   # compose: the deploy downloads it from GHCR
+TAG_LOGOS = {"pytest": "pytest", "Docker": "docker", "compose": "docker", "Airflow": "airflow", "Flink": "flink",
+             "KFP": "kubeflow", "MLflow": "mlflow", "cosign": "cosign", "kubectl": "kubernetes", "Helm": "helm",
+             "Kyverno": "kyverno", "Langfuse": "langfuse", "Jenkins": "jenkins"}   # mutmut has no logo: its tag stays text
+COMPOSE_RELEASES = [
+    ("L1 · BATCH PIPELINES", "batch-pipelines · a commit in DAGs, Spark, dbt, ml", "airflow", [
+        "Lint and unit tests|pytest", "Every DAG imports; dbt parses|Airflow", "Copy the commit into its own folder",
+        "Move one link to it: Airflow and Spark switch together",
+        ("A DP2 silver run passes its checks?|Airflow", "Live; the Variable batch_release names the commit",
+         "The link back; silver tables as before the run")]),
+    ("L1 · FLINK JOBS", "flink-jobs · a commit in the Flink jobs", "flink", [
+        "Lint; every job imports|Flink", "Copy the job files into Flink", "Stop each live job with a savepoint|Flink",
+        "Start the new code from it|Flink",
+        ("A checkpoint within 3 minutes?|Flink", "Live; the job's name carries the commit",
+         "The old code again, from the same savepoint")]),
+    ("L1 · PUSH JOBS", "stream-feature-jobs · a commit in the jobs, ml or Feast", "feast", [
+        "Unit tests|pytest", BUILD_GONE, "Download it; recreate push-online and push-offline|compose",
+        ("A test message reaches both stores?", "Live; latest in GHCR moves to it",
+         "Both back on the image they ran before")]),
+    ("L2 · FRAUD SCORING API", "fraud-scoring-api · a commit in the Scoring API", "fastapi", [
+        "Unit tests, 90% coverage|pytest", "Mutation tests, 80% killed|mutmut", BUILD_GONE,
+        "Download it; recreate the container, the A/B split stays|compose",
+        ("Ready, and it scores a test payment?", "Live; latest in GHCR moves to it",
+         "Back on the image it ran before")]),
+    ("L2 · DRIFT API", "fraud-drift-api · a commit in the Drift API", "fastapi", [
+        "Unit tests, 90% coverage|pytest", "Mutation tests, 80% killed|mutmut", BUILD_GONE,
+        "Download it; recreate the container|compose",
+        ("Ready, and it names its model version?", "Live; latest in GHCR moves to it",
+         "Back on the image it ran before")]),
+    ("L3 · RAG DATA PIPELINE", "rag-pipeline · a commit in the steps, DAG or documents", "airflow", [
+        "Unit tests; the DAG imports|pytest", BUILD_GONE, "Point the Variable rag_image at it|Airflow",
+        "Run the DAG; each step downloads it|Airflow",
+        ("The checks on the chunks pass?|Airflow", "Live; rag_image names the commit",
+         "rag_image back to the image before")]),
+]
+KIND_RELEASES = [
+    ("L2 · TRAINING PIPELINE", "training-pipeline · a commit in the KFP pipeline or ml", "kubeflow", [
+        "Unit tests|pytest", BUILD, "Upload a pipeline version named after the commit|KFP",
+        ("Every step runs that image?|KFP", "Live; train_release points the drift pipeline at it",
+         "train_release stays on the version before")]),
+    ("L2 · MODEL RELEASE", "fraud-predictor · an MLflow alias moved, or a commit", "kserve", [
+        "Fetch the model behind the alias|MLflow", "It loads, scores and is that version|pytest",
+        "Build the image; push and sign it|cosign", "Apply the InferenceService|kubectl",
+        ("It answers with that version?", "Live; a new challenger gets no traffic yet",
+         "Re-apply the image it ran before"),
+        ("New challenger: a person approves the A/B test? (waits up to 7 days)|Jenkins",
+         "The Scoring API sends 10% of the cards to the challenger", "No split; the challenger runs with no traffic")]),
+    None,                                          # the third place of the row: how to promote or roll back by hand
+    ("L3 · MCP TOOL SERVERS", "card-support-mcp · a commit in the tool servers", "mcp", [
+        "Unit tests, mutation tests|pytest", "Build the image; push and sign it|cosign",
+        "helm upgrade, one server after the other|Helm", "A pod starts only with a signed image|Kyverno",
+        ("The card API answers; kagent takes the tools?", "Live; the data agents' release runs next",
+         "helm rollback of every server it upgraded")], 3),
+    ("L3 · DATA AGENTS", "card-support-data-agents · a new prompt or a commit", "kagent", [
+        "Read each agent's production prompt|Langfuse", "helm upgrade: the prompt and its version|Helm",
+        "Smoke test: a question to each, through the gateway",
+        ("Eval gate: accuracy 0.6 or more?|Langfuse", "Live; the coordinator's release runs next",
+         "helm rollback to the version before")], 3),
+    ("L3 · COORDINATOR", "card-support-coordinator · a new prompt or a commit", "kagent", [
+        "Read its production prompt|Langfuse", "helm upgrade: the prompt and its version|Helm",
+        ("Smoke test: an answer that needs both data agents?", "Live; its annotation names the prompt version",
+         "helm rollback to the version before")]),
+]
 
-    def box(x, y, w, title, tech="", bullets=(), kind="svc", ico="", novel=""):
-        svg, b = info(x, y, w, title, tech, bullets, kind, ico, novel)
-        body.append(svg)
+
+def cicd():
+    """CI/CD on its own page. Top: what starts a release (a commit, a moved model alias, a new production prompt),
+    Jenkins, which runs it, and the credentials it runs with. In the middle GHCR, where the images go. Under it the 11
+    pipelines by where they deploy, Docker Compose on the left and the kind cluster on the right, each place first
+    (what the pipelines change there), then each pipeline drawn as its steps the way the overview draws a data
+    pipeline: the check at the end leads to yes (live, with its version) or no (the version before comes back)."""
+    W, FW, FG = 2640, 400, 24                      # page, one pipeline frame, the gap between two frames
+    p = Page("T", TAG_LOGOS)
+    box, link = p.box, p.link
+
+    # ---- what starts a release: the code and the credentials left of Jenkins, the model registry and the prompts
+    # right
+    P1 = 190
+    y0 = P1 + 50
+    gh = box(560, y0, 380, "GitHub", "the code · branch main", ["Every change is a commit to main"], "out", "github")
+    cred = box(560, bot(gh) + 24, 380, "Jenkins credentials", "configured as code · casc.yaml", [
+        "Docker secrets from infra/.env; casc.yaml turns them into Jenkins credentials",
+        "A Jenkinsfile names only the credential id",
+        "GHCR: a push token for Jenkins, a pull-only one for the model server",
+        "kind: ServiceAccount ci/jenkins-deployer, with rights only in the namespaces it deploys to"], "store", "key")
+    ml = box(1700, y0, 380, "MLflow", "model registry", [
+        "Aliases production and challenger point at model versions"], "svc", "mlflow")
+    lf = box(1700, bot(ml) + 24, 380, "Langfuse Cloud EU", "prompts and eval datasets", [
+        "One prompt per agent; the version labelled production runs"], "out", "langfuse")
+    jen_bullets = ["Runs only the pipelines whose files changed",
+                   "Gives each build a version: the commit id, the model version or the prompt version",
+                   "Signs the model and tool server images (cosign)",
+                   "Runs in Docker Compose; builds with the host's Docker, through its socket",
+                   "One build at a time: the machine's RAM fits no more"]
+    _, j0 = info(1110, y0, 420, "Jenkins", "11 pipelines, one per deployable unit", jen_bullets, "job", "jenkins")
+    jen = box(1110, y0, 420, "Jenkins", "11 pipelines, one per deployable unit", jen_bullets, "job", "jenkins",
+              pad=max(0, bot(cred) - bot(j0), bot(lf) + 64 - bot(j0)))   # every arrow from the side meets its edge
+    assert mid(cred) < bot(jen) and bot(lf) + 64 <= bot(jen), "an arrow misses the Jenkins box"
+
+    p.body.append(actor(400, mid(gh) - 20, "Developer", "person", w=110))
+    link([(482, mid(gh)), (gh.x, mid(gh))], "git push")
+    link([(gh.x + gh.w, mid(gh)), (jen.x, mid(gh))], "new commits\n(every 5 minutes)")
+    link([(cred.x + cred.w, mid(cred)), (jen.x, mid(cred))], "credentials,\nby id")
+    link([(ml.x, mid(ml)), (jen.x + jen.w, mid(ml))], "moved alias\n(every 15 minutes)")
+    link([(lf.x, mid(lf)), (jen.x + jen.w, mid(lf))], "new production prompt\n(every 15 minutes)")
+    p.body.append(actor(2200, mid(ml) - 20, "ML engineer", "person", w=140))
+    link([(2244, mid(ml)), (ml.x + ml.w, mid(ml))], "moves an alias")
+    link([(2250, mid(ml) + 46), (2250, mid(lf)), (lf.x + lf.w, mid(lf))], "labels a prompt\nproduction")
+    ya = bot(lf) + 44                              # under Langfuse: the A/B approval is a step that waits in Jenkins
+    link([(2300, mid(ml) + 46), (2300, ya), (jen.x + jen.w, ya)], "approves an A/B test\n(a build waits up to 7 days)")
+    pb = bot(jen) + 24
+    p.body.insert(0, panel(20, P1, W - 40, pb - P1, "WHAT STARTS A RELEASE", PANEL, LINE,
+                           note="a commit, a moved model alias or a new production prompt"))
+
+    # ---- GHCR under Jenkins: Jenkins pushes the images; compose and the kind node pull each release from it
+    reg = box(1150, pb + 62, 350, "GHCR", "GitHub Container Registry", [
+        "Every image, tagged with its version, and its signature",
+        "Compose and the kind node download each release from here",
+        "latest: the last green release, the one compose runs by default"], "store", "github")
+    link([(1320, bot(jen)), (1320, reg.y)], "images and\nsignatures", lx=1328, ly=pb + 24, anchor="start", halo=PAGE)
+    TB = bot(reg) + 34                             # top of the two deploy panels
+
+    # ---- the place each panel deploys to, then its pipelines
+    def place(x, y, title, tech, ico, chips):
+        """A deploy target across its panel: its name, then what the pipelines change there, as logo + words."""
+        b = box(x, y, 3 * FW + 2 * FG, title, tech, (), "svc", ico, pad=34)
+        cx = x + 18
+        for lg, words in chips:
+            p.body += [icon(lg, cx, y + 60, 20), t(cx + 26, y + 75, words, 12.5, INK, "start")]
+            cx += 26 + text_w(words, 12.5, False) + 34
+        assert cx - 34 <= x + b.w - 16, f"the chips of {title} are wider than the box"
         return b
 
-    def link(pts, label="", lx=None, ly=None, anchor="middle", halo=PANEL):
-        """A release arrow; without lx/ly the label sits on the longest segment."""
-        if label and lx is None:
-            a, b = max(zip(pts, pts[1:]), key=lambda g: abs(g[1][0] - g[0][0]) + abs(g[1][1] - g[0][1]))
-            n = label.count("\n")
-            if a[1] == b[1]:
-                lx, ly, anchor = (a[0] + b[0]) / 2, a[1] - 7 - 14 * n, "middle"
-            else:
-                lx, ly, anchor = a[0] + 8, (a[1] + b[1]) / 2 + 4 - 7 * n, "start"
-        d = path_d(pts)
-        arrows.append("\n".join([
-            f'<path d="{d}" fill="none" stroke="{halo}" stroke-width="7"/>',
-            f'<path d="{d}" fill="none" stroke="{T}" stroke-width="2"{DASH["T"]} marker-end="url(#ah-T)"/>',
-            *[t(lx, ly + 14 * i, ln, 11.5, INK, anchor, halo=halo) for i, ln in enumerate(label.split("\n")) if ln]]))
+    cs = place(40, TB + 44, "Platform host", "Docker Compose · what the pipelines change here", "docker", [
+        ("airflow", "Airflow and Spark: the batch code, the Variables"), ("flink", "Flink: the live jobs"),
+        ("feast", "push-online, push-offline"), ("fastapi", "Scoring API, Drift API")])
+    ks = place(1352, TB + 44, "kind cluster", "Kubernetes · the namespace each pipeline deploys to", "kubernetes", [
+        ("kubeflow", "kubeflow: the training pipeline"), ("kserve", "serving: the model server"),
+        ("mcp", "card-support: the MCP servers"), ("kagent", "kagent: the agents")])
+    link([(1130, bot(jen)), (1130, cs.y)], "deploys with docker\ncompose, Airflow, Flink", lx=1122,
+         ly=(pb + TB) / 2 - 3, anchor="end", halo=PAGE)
+    link([(1516, bot(jen)), (1516, ks.y)], "deploys with Helm,\nkubectl, KFP", lx=1524, ly=(pb + TB) / 2 - 3,
+         anchor="start", halo=PAGE)
+    # the pulls: compose (--pull always) and the kind node; x clear of the panels' titles
+    link([(1190, bot(reg)), (1190, cs.y)], "images", lx=1198, ly=bot(reg) + 21, anchor="start", halo=PAGE)
+    link([(1484, bot(reg)), (1484, ks.y)], "images", lx=1476, ly=bot(reg) + 21, anchor="end", halo=PAGE)
 
-    def bot(*bs):
-        return max(b.y + b.h for b in bs)
+    def grid(x0, y, releases):
+        """The pipelines of one deploy target, three to a row. Returns the frames' bottom and the free places."""
+        free = []
+        for r in range(0, len(releases), 3):
+            row = []
+            for i, rel in enumerate(releases[r:r + 3]):
+                x = x0 + i * (FW + FG)
+                if rel is None:
+                    free.append((x, y))
+                    continue
+                name, when, logo, steps, *novel = rel
+                assert text_w(when, 11, False) <= FW - 32 - FRAME_LOGO, f"the start line of {name} runs into its logo"
+                fb, out = p.flow(x, y, FW, name, when, steps, logo=logo)
+                if novel:                          # the pill sits on the left of the step's top edge: the arrow into
+                    s = out[novel[0]]              # the step is in the middle, the tool's tag on the right
+                    p.body.append(novel_tag(s.x + 22 + text_w("NOVEL IDEA", 8.5, True, 0.06) + 14, s.y - 8))
+                row.append(fb)
+            y = bot(*row) + FG
+        return y - FG, free
 
-    def mid(b):
-        return b.y + b.h / 2
+    cb, _ = grid(40, bot(cs) + 24, COMPOSE_RELEASES)
+    kb, free = grid(1352, bot(ks) + 24, KIND_RELEASES)
+    (nx, ny), = free
+    note = box(nx, ny, FW, "Promote or roll back by hand", "", [
+        "A model: move the alias production in MLflow; the next check releases that version",
+        "End an A/B test: point production at the challenger's version, or delete the alias challenger; the next "
+        "check turns the split off and removes the challenger",
+        "A prompt: label a version production in Langfuse, an older one too; the next check deploys it"], "note")
+    PB = max(cb, kb, bot(note)) + 20
+    p.body.insert(0, panel(20, TB, 1288, PB - TB, "DOCKER COMPOSE", PANEL, LINE, note="6 pipelines"))
+    p.body.insert(0, panel(1332, TB, 1288, PB - TB, "KIND", PANEL, LINE, note="5 pipelines"))
+    H = round(PB + 30)
 
-    def step(x, y, w, h, text, check=False, ico=""):
-        """One step of a release: a green box, a check (white, pointed ends), or with ico a gate (purple, its tool's
-        logo on the left)."""
-        if check:
-            pts = [(x + 14, y), (x + w - 14, y), (x + w, y + h / 2), (x + w - 14, y + h), (x + 14, y + h), (x, y + h / 2)]
-            body.append(f'<polygon points="{" ".join(f"{a},{b}" for a, b in pts)}" fill="#ffffff" stroke="{INK2}" '
-                        f'stroke-width="1.3"/>')
-        else:
-            fill, stroke = KINDS["gate" if ico else "job"]
-            body.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="7" fill="{fill}" stroke="{stroke}" '
-                        f'stroke-width="1.2"/>')
-        pad = 34 if ico else 0                     # room for the logo
-        if ico:
-            body.append(icon(ico, x + 10, y + h / 2 - 11, 22))
-        ls = wrap(text, w - (44 if check else 20) - pad, 12.5)
-        body.extend(t(x + (w + pad) / 2, y + h / 2 - 8 * (len(ls) - 1) + 4.5 + 16 * j, ln, 12.5, INK)
-                    for j, ln in enumerate(ls))
-        return Box(x, y, w, h, text)
-
-    def release(y, title, note, texts, check, no, novel="", after="", novel_at=None, gate=None):
-        """One release as its steps, left to right, in a panel: texts[check] is the check; 'yes' goes on to the
-        right, 'no' down to the box under it. `after` is one line under the steps. Returns the panel's bottom."""
-        x0, w, gap = 40, W - 80, 46
-        sy = y + 58 + (22 if novel else 0)
-        sw = (w - (len(texts) - 1) * gap) / len(texts)
-        gi, gico = gate or (None, "")              # gate = (index, logo): a step drawn as a gate, with its tool
-        sh = 16 + 16 * max(len(wrap(x, sw - (44 if i == check else 20) - (34 if i == gi else 0), 12.5))
-                           for i, x in enumerate(texts))
-        st = [step(x0 + i * (sw + gap), sy, sw, sh, x, i == check, gico if i == gi else "") for i, x in enumerate(texts)]
-        for a, b in zip(st, st[1:]):
-            link([(a.x + a.w, mid(a)), (b.x, mid(b))], "yes" if a is st[check] else "")
-        c = st[check]
-        if novel:
-            n = st[check if novel_at is None else novel_at]
-            body.append(novel_tag(n.x + n.w - 4, sy - 22, novel))
-        nh = 16 + 16 * len(wrap(no, sw - 20, 12.5))
-        nb = step(c.x, bot(c) + 34, sw, nh, no)
-        link([(c.x + sw / 2, bot(c)), (c.x + sw / 2, nb.y)], "no", lx=c.x + sw / 2 + 8, ly=bot(c) + 21, anchor="start")
-        yb = bot(nb)
-        if after:
-            body.append(t(x0, yb - 6, after, 12.5, INK2, "start"))
-        body.insert(0, panel(20, y, W - 40, yb + 22 - y, title, PANEL, LINE, note=note))
-        return yb + 22
-
-    # ---- title and key
+    # ---- title, how to read it, the key
     head = [t(40, 60, "Card fraud platform: CI/CD", 28, INK, "start", 700),
-            t(40, 94, "Jenkins runs 11 pipelines, one per deployable unit. Each one tests a change, gives it a version, "
-                      "deploys it, checks the running unit, and brings back the version", 15, INK2, "start"),
-            t(40, 116, "before when the check fails. The overview shows what each unit does; this page shows how a new "
-                       "version of it reaches the platform.", 15, INK2, "start")]
+            t(40, 94, "Jenkins starts a release at the top and pushes the images to GHCR. Under it are the 11 pipelines "
+                      "by where they deploy: Docker Compose on the left,", 15, INK2, "start"),
+            t(40, 116, "the kind cluster on the right. Each pipeline is drawn as its steps; the check at the end leads "
+                       "to yes (live, with its version) or no (the version before comes back).", 15, INK2, "start")]
     kx = 40
-    for kind, label in (("out", "outside system"), ("job", "pipeline or step"), ("svc", "service"),
-                        ("store", "registry"), ("gate", "check after the deploy")):
+    for kind, label in (("out", "outside system"), ("job", "pipeline step"), ("svc", "service or deploy target"),
+                        ("store", "registry or credentials")):
         fill, stroke = KINDS[kind]
         head += [f'<rect x="{kx}" y="142" width="24" height="16" rx="4" fill="{fill}" stroke="{stroke}" stroke-width="1.4"/>',
                  t(kx + 32, 155, label, 12, INK2, "start")]
         kx += 32 + text_w(label, 12, False) + 28
     head += [f'<polygon points="{kx + 6},142 {kx + 26},142 {kx + 32},150 {kx + 26},158 {kx + 6},158 {kx},150" fill="#ffffff" '
-             f'stroke="{INK2}" stroke-width="1.3"/>', t(kx + 40, 155, "check in a release", 12, INK2, "start")]
-    kx += 40 + text_w("check in a release", 12, False) + 28
+             f'stroke="{INK2}" stroke-width="1.3"/>', t(kx + 40, 155, "check", 12, INK2, "start")]
+    kx += 40 + text_w("check", 12, False) + 28
+    pw = text_w("Helm", 9.5, True) + 27
+    head += [f'<rect x="{kx}" y="142" width="{pw}" height="16" rx="8" fill="#ffffff" stroke="{INK2}" stroke-width="0.8"/>',
+             icon("helm", kx + 5, 144, 12), t(kx + 15 + (pw - 15) / 2, 153.5, "Helm", 9.5, INK2, mono=True),
+             t(kx + pw + 8, 155, "the tool that runs a step", 12, INK2, "start")]
+    kx += pw + 8 + text_w("the tool that runs a step", 12, False) + 28
     head += [novel_tag(kx + 82, 142), t(kx + 90, 155, "novel idea", 12, INK2, "start")]
     kx += 90 + text_w("novel idea", 12, False) + 28
-    head += [f'<path d="M{kx},150 h30" stroke="{T}" stroke-width="2"{DASH["T"]} marker-end="url(#ah-T)"/>',
-             t(kx + 40, 155, "from one step of a release to the next", 12, INK2, "start")]
-
-    # ---- 1. the path every release shares
-    P1 = 190
-    TY = P1 + 50
-    chain = []
-    for i, (title, tech, bullets, kind, ico) in enumerate([
-            ("GitHub", "the code · branch main", ["Jenkins polls main every 5 minutes"], "out", "github"),
-            ("Jenkins", "11 pipelines, one per unit", [
-                "Runs only the pipelines whose files changed",
-                "Tests the change and builds it with a version",
-                "Signs the tool server and model images (cosign)"], "job", "jenkins"),
-            ("GHCR", "GitHub Container Registry, ghcr.io", [
-                "Every image, tagged with its version", "The signatures next to the images",
-                "Code images public; the model image private"], "store", "github"),
-            ("Deploy", "the tool each unit needs", [
-                "kind: Helm and kubectl, for the agents, the tool servers and the model server",
-                "compose: the APIs and the push jobs", "Airflow, Kubeflow, Flink: data, training and streaming"],
-             "job", "helm"),
-            ("Check", "after every deploy", [
-                "A smoke test, a data check or the eval gate",
-                "If it fails, the version before comes back"], "gate", "jenkins"),
-            ("Live, with its version", "versioning and rollback", [
-                "The running unit shows its version: image tag, annotation, Airflow Variable or job name",
-                "MLflow, Langfuse, GHCR and Helm keep every version"], "svc", "kubernetes")]):
-        chain.append(box(170 + i * 370, TY, 300, title, tech, bullets, kind, ico))
-    jen = chain[1]
-    body.append(actor(30, TY + 16, "Developer", "person", w=110))
-    CA = TY + 40
-    link([(140, CA), (170, CA)], "git\npush", lx=155, ly=CA - 22)
-    for a, b, lab in zip(chain, chain[1:], ("new\ncommits", "images", "the\nimage", "new\nrelease", "passed")):
-        link([(a.x + a.w, CA), (b.x, CA)], lab)
-    TR = bot(*chain) + 60                          # the two other things that start a release, under Jenkins
-    lf = box(330, TR, 300, "Langfuse Cloud EU", "SaaS · prompts and eval datasets", [
-        "One prompt per agent, named after it; one version is labelled production",
-        "Eval datasets and the score of each run"], "out", "langfuse")
-    ml = box(700, TR, 300, "MLflow", "model registry", [
-        "Aliases production and challenger point at model versions"], "svc", "mlflow")
-    link([(590, TR), (590, bot(jen))], "new production prompt\n(checked every 15 minutes)", lx=582,
-         ly=(TR + bot(jen)) / 2 - 3, anchor="end")
-    link([(790, TR), (790, bot(jen))], "moved model alias\n(checked every 15 minutes)", lx=798, ly=(TR + bot(jen)) / 2 - 3,
-         anchor="start")
-    y = bot(lf, ml) + 24
-    body.insert(0, panel(20, P1, W - 40, y - P1, "THE PATH EVERY RELEASE SHARES", PANEL, LINE,
-                         note="a commit, a new production prompt or a moved model alias starts it"))
-
-    # ---- 2. every pipeline as its steps, by layer: test, build with a version, deploy, check; no = roll back
-    image = "Build the image, tagged with the commit id; push it to GHCR"
-    for title, note, texts, no, *extra in [
-            ("LAYER 1 · BATCH PIPELINES · Jenkins pipeline batch-pipelines",
-             "starts on a commit in the DAGs, the Spark jobs, dbt or the ml code they run", [
-                 "Lint, unit tests; every DAG imports in the Airflow image; dbt parse",
-                 "Copy the commit's DAGs, Spark jobs and dbt into a folder named after the commit id",
-                 "Move one link to that folder: Airflow and Spark switch to it together",
-                 "Airflow parses it, and a DP2 silver run passes its checks?",
-                 "Live. The Airflow Variable batch_release and a tag on every DAG name the commit"],
-             "Move the link back to the folder before; restore the silver tables to their versions before the run"),
-            ("LAYER 1 · FLINK JOBS · Jenkins pipeline flink-jobs",
-             "starts on a commit in the Flink jobs; the jobs run by hand only get the first step", [
-                 "Lint; every job imports in the Flink image",
-                 "Copy the commit's job files into Flink",
-                 "Stop each always-on job with a savepoint; start the new code from it",
-                 "It restores the savepoint and finishes a checkpoint within 3 minutes?",
-                 "Live. The job's name in the Flink UI carries the commit id"],
-             "Cancel it; start the old code again from the same savepoint"),
-            ("LAYER 1 · PUSH JOBS · Jenkins pipeline stream-feature-jobs",
-             "starts on a commit in the push jobs, the ML library or the Feast repo", [
-                 "Unit tests in the ml image", image,
-                 "Recreate push-online and push-offline on the new image",
-                 "A test message reaches both feature stores?",
-                 "Live. The containers run the image tagged with the commit id"],
-             "Recreate both on the image they ran before"),
-            ("LAYER 2 · MODEL RELEASE · Jenkins pipeline fraud-predictor",
-             "starts when an MLflow alias moves (checked every 15 minutes), or on a commit to the model server", [
-                 "Fetch the model behind the alias; test that it loads, scores and is that version",
-                 "Build the image, tagged with the model version, and sign it",
-                 "Apply the InferenceService: card-fraud for production, card-fraud-challenger for challenger",
-                 "It answers with that version?",
-                 "Live. A challenger gets traffic (10% of the cards) only after a person approves the A/B test in Jenkins"],
-             "Re-apply the image it ran before",
-             "", "Promote or roll back a model: move the alias production in MLflow; the next check releases that "
-                 "version."),
-            ("LAYER 2 · TRAINING PIPELINE · Jenkins pipeline training-pipeline",
-             "starts on a commit in the training pipeline, the ML library or the Feast repo", [
-                 "Unit tests: the registry, the training, the image the pipeline is pinned to", image,
-                 "Compile the pipeline on that image; upload it to Kubeflow as a version named after the commit id",
-                 "Every step of the uploaded version runs that image?",
-                 "Live. The Airflow Variable train_release points the drift pipeline at the new version"],
-             "The Variable stays on the version before"),
-            ("LAYER 2 · FRAUD SCORING API · Jenkins pipeline fraud-scoring-api",
-             "starts on a commit in the Fraud Scoring API", [
-                 "Unit tests (90% coverage) and mutation tests", image,
-                 "Recreate the container on the new image; the A/B split stays as it was",
-                 "It is ready and scores a test payment with the model?",
-                 "Live. The container runs the image tagged with the commit id"],
-             "Recreate it on the image it ran before"),
-            ("LAYER 2 · DRIFT API · Jenkins pipeline fraud-drift-api",
-             "starts on a commit in the Drift API", [
-                 "Unit tests (90% coverage) and mutation tests", image,
-                 "Recreate the container on the new image",
-                 "It is ready and names the model version it compares with?",
-                 "Live. The container runs the image tagged with the commit id"],
-             "Recreate it on the image it ran before"),
-            ("LAYER 3 · AGENT RELEASE · Jenkins pipelines card-support-data-agents, then card-support-coordinator",
-             "starts on a new production prompt in Langfuse (checked every 15 minutes), a commit, or a tool server "
-             "release", [
-                 "Read each agent's production prompt from Langfuse",
-                 "Helm writes the prompt and its version into the Agent, in one write",
-                 "Smoke test: one question to each agent, through the gateway",
-                 "Eval gate (data agents): risk-agent right on 0.6 of 20 questions?",
-                 "Live. The Agent's annotation names its prompt version; the coordinator release runs next"],
-             "helm rollback to the version before",
-             "NOVEL IDEA: EVAL GATE", "The coordinator pipeline has the same steps without the eval gate."),
-            ("LAYER 3 · MCP TOOL SERVERS · Jenkins pipeline card-support-mcp",
-             "starts on a commit in the tool servers", [
-                 "Unit tests (90% coverage) and mutation tests",
-                 "Build the image, tagged with the commit id; push it to GHCR and sign it (cosign)",
-                 "Helm upgrades each tool server",
-                 "Kyverno: a pod starts only if Jenkins signed its image",
-                 "The card API answers, and kagent accepts each server's tools?",
-                 "Live. Then the data agents' release runs, so the agents meet the new tools"],
-             "helm rollback of every server it upgraded (also when Kyverno stopped a pod)",
-             {"check": 4, "gate": (3, "kyverno"), "novel": "NOVEL IDEA: SIGNED IMAGES ONLY", "novel_at": 3}),
-            ("LAYER 3 · RAG DATA PIPELINE · Jenkins pipeline rag-pipeline",
-             "starts on a commit in the RAG steps, the DAG or the policy documents", [
-                 "Unit tests of the steps; the DAG imports in the Airflow image", image,
-                 "Point the Airflow Variable rag_image at the new image; run the DAG",
-                 "The checks on the written chunks pass?",
-                 "Live. rag_image names the image tagged with the commit id"],
-             "Set rag_image back to the image before")]:
-        o = extra[0] if extra and isinstance(extra[0], dict) else dict(zip(("novel", "after"), extra))
-        y = release(y + 24, title, note, texts, o.get("check", 3), no, novel=o.get("novel", ""), after=o.get("after", ""),
-                    novel_at=o.get("novel_at"), gate=o.get("gate"))
-    H = y + 30
-    return svg_doc(W, H, "\n".join(head + body + arrows), "Card fraud platform: CI/CD",
-                   "Jenkins runs 11 pipelines, one per deployable unit. A commit, a new production prompt in Langfuse or a "
-                   "moved alias in MLflow starts a release: GitHub, Jenkins, GitHub Container Registry, deploy, check, "
-                   "live with its version; a failed check brings back the version before. Then each of the 11 "
-                   "pipelines, by layer, as its steps: test, build with a version, deploy, check, and the rollback.")
+    head += [f'<path d="M{kx},150 h30" stroke="{ALL_FLOWS["T"][2]}" stroke-width="2"{DASH["T"]} marker-end="url(#ah-T)"/>',
+             t(kx + 40, 155, "what starts the next step; the words say what moves", 12, INK2, "start")]
+    feat, _ = info(1740, 24, 860, "What every pipeline does", "", [
+        "Tests the change: unit tests, coverage and mutation tests, or an import check.",
+        "Builds it with a version: the commit id, the model version or the prompt version.",
+        "Deploys it with the tool its place needs, then checks the running unit.",
+        "If the check fails, it brings back the version that ran before."], "note")
+    return svg_doc(W, H, "\n".join(head + [feat] + p.body + p.arrows), "Card fraud platform: CI/CD",
+                   "Jenkins runs 11 pipelines, one per deployable unit, with credentials configured as code: Docker "
+                   "secrets that casc.yaml turns into Jenkins credentials, and for kind a ServiceAccount with rights "
+                   "only in the namespaces it deploys to. A commit (polled every 5 minutes), a moved alias in MLflow or "
+                   "a new production prompt in Langfuse (both checked every 15 minutes) starts one. A new challenger "
+                   "model gets traffic only after a person approves the A/B test in Jenkins: then the Scoring API sends "
+                   "it 10% of the cards. Jenkins pushes the images and their signatures to GHCR; compose "
+                   "and the kind node pull each release from there. Six pipelines deploy to Docker Compose on the "
+                   "platform host: the batch "
+                   "pipelines, the Flink jobs, the push jobs, the Fraud Scoring API, the Drift API and the RAG data "
+                   "pipeline. Five deploy to the kind cluster: the training pipeline (namespace kubeflow), the model "
+                   "release (serving), the MCP tool servers (card-support), the data agents and the coordinator "
+                   "(kagent). Each tests the change, builds it with a version, deploys it and checks the running unit; "
+                   "a failed check brings back the version before.")
 
 
 # ---------------------------------------------------------------- output
 def render(name: str, svg: str, prefix: str = "platform-") -> None:
-    """Write the SVG and, when Chrome or Edge is installed, a 2x PNG screenshot of it next to it."""
+    """Write the SVG and, when Chrome or Edge is installed, a PNG at 2x scale in the same folder."""
     path = OUT / f"{prefix}{name}.svg"
     path.write_text(svg, encoding="utf-8", newline="\n")   # LF on Windows too (.gitattributes)
     chrome = next((p for p in (shutil.which("chrome"), shutil.which("google-chrome"), shutil.which("chromium"),

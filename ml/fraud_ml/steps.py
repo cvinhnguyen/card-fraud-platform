@@ -1,4 +1,5 @@
-"""The 7 steps of the training pipeline. The notebook calls them in order; each KFP component calls one of them.
+"""The 7 steps of the training pipeline. Each KFP component calls one of them; the notebook runs the same steps cell by
+cell with the library classes.
 
   1 load_labels        labels as of label_as_of (Delta time travel) -> entity rows with their labels         (Spark)
   2 get_training_data  Feast point-in-time features -> versioned training set (Delta MERGE)                   (Spark)
@@ -93,8 +94,8 @@ def get_training_data(run_id: str, label_as_of: str, feature_service: str) -> in
     from fraud_ml.data import TrainingDataService
     from fraud_ml.registry import ModelRegistry
     from fraud_ml.spark import session
-    # 2g heap in a 5 GiB step: the JVM (2.9 GB RSS) + the pandas result (1.8 GB) thrashed at 4.5 GiB, and a 1500m heap
-    # ran out (OutOfMemoryError in toPandas) on a training set only 0.35% larger than the one it had just built
+    # 2g heap in a 6 GiB step. At 4.5 GiB the JVM (2.9 GB RSS) and the pandas result (1.8 GB) thrashed. A 1500m heap
+    # ran out (OutOfMemoryError in toPandas) on a training set only 0.35% larger than the one it had just built.
     spark = session("get_training_data", driver_memory="2g")
     svc = TrainingDataService(spark, dt.date.fromisoformat(label_as_of), feature_service=feature_service)
     entities = spark.read.parquet(f"{run_dir(run_id)}/entities")

@@ -1,7 +1,6 @@
 """Ho Chi Minh City settled spend per month, by raw location name vs by normalized unit -> docs/images/hcmc_spend.svg.
 
 Reads silver.stg_transactions through Trino (compose profile `batch` up): python docs/diagrams/hcmc_spend.py
-ponytail: hand-written SVG like label_delay.py, no plotting library.
 """
 import csv
 import subprocess
@@ -10,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "docs" / "images" / "hcmc_spend.svg"
 CUTOFF = "2025-07"
+# Whole months only: the training period ends on 2026-10-15, so October 2026 and later are cut.
 SQL = """SELECT date_format(txn_date, '%Y-%m'),
   sum(if(txn_city_raw = 'Ho Chi Minh', amount_vnd)) / 1e9, sum(if(txn_unit = 'Ho Chi Minh', amount_vnd)) / 1e9
 FROM delta.silver.stg_transactions WHERE status = 'settled' AND txn_date < date '2026-10-01' GROUP BY 1 ORDER BY 1"""

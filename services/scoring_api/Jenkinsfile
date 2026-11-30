@@ -1,8 +1,13 @@
-// CI/CD of the Fraud Scoring API (compose service scoring-api): unit tests + coverage gate -> mutation test -> build +
-// push ghcr.io/cvinhnguyen/fraud-scoring-api:<commit> -> recreate the compose service on it -> smoke test (/readyz and
-// one POST /v1/score answered by the model). A failure after the recreate puts back the image the container ran
-// before. Runs when services/scoring_api changed (Jenkins polls main), or by hand. The A/B split (AB_PERCENT) belongs
-// to the predictor pipeline: it is carried over from the running container.
+// CI/CD of the Fraud Scoring API (compose service scoring-api). The stages:
+//   1. unit tests with a coverage gate
+//   2. mutation test
+//   3. build and push ghcr.io/cvinhnguyen/fraud-scoring-api:<commit>, then delete the local copy
+//   4. recreate the compose service on the new image, downloaded from GHCR (--pull always)
+//   5. smoke test: /readyz, and one POST /v1/score that the model answers
+//   6. move :latest in GHCR, the compose default, to the release
+// A failure after the recreate puts back the image the container ran before.
+// Jenkins polls main and runs this when services/scoring_api changes; it can also run by hand.
+// The A/B split (AB_PERCENT) belongs to the predictor pipeline, so this one copies it from the running container.
 pipeline {
   agent any
   options {
@@ -53,6 +58,9 @@ pipeline {
               sh 'echo "$GHCR_PW" | docker login ghcr.io -u "$GHCR_USER" --password-stdin'
               sh '''docker build --target runtime --label org.opencontainers.image.revision=$(git rev-parse HEAD) \
                       -t $IMAGE:$TAG $SVC && docker push $IMAGE:$TAG'''
+              // the deploy downloads the release from GHCR, so no local copy of it is kept (Docker keeps one that a
+              // container runs: a rerun of the live commit)
+              sh 'docker image rm $IMAGE:$TAG >/dev/null 2>&1 || true'
             }
           }
         }
@@ -64,7 +72,7 @@ pipeline {
               sh '''
                 docker inspect scoring-api --format '{{.Config.Image}}' > prev-image.txt 2>/dev/null || : > prev-image.txt
                 ab=$(docker inspect scoring-api --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null | sed -n 's/^AB_PERCENT=//p')
-                SCORING_API_IMAGE=$IMAGE:$TAG AB_PERCENT=${ab:-0} $COMPOSE --profile ml up -d --no-deps --no-build --wait scoring-api
+                SCORING_API_IMAGE=$IMAGE:$TAG AB_PERCENT=${ab:-0} $COMPOSE --profile ml up -d --no-deps --no-build --pull always --wait scoring-api
                 docker inspect scoring-api --format '{{.Name}} {{.Config.Image}} {{index .Config.Labels "org.opencontainers.image.revision"}}'
               '''
             }
@@ -89,13 +97,16 @@ pipeline {
             '''
           }
         }
+        stage('Latest in GHCR') {
+          // :latest is the compose default image. It moves to this release only after a green smoke test, so a
+          // `docker compose up` by hand keeps the release (docker ps then shows :latest; the commit is the image
+          // label org.opencontainers.image.revision)
+          steps { sh 'docker tag $IMAGE:$TAG $IMAGE:latest && docker push $IMAGE:latest' }
+        }
       }
     }
   }
   post {
-    // the compose file's default image becomes the release too, so a `docker compose up` by hand keeps it
-    // (docker ps then shows :latest; the commit is the image label org.opencontainers.image.revision)
-    success { sh '[ -n "${TAG:-}" ] && docker image inspect $IMAGE:$TAG >/dev/null 2>&1 && docker tag $IMAGE:$TAG fraud/scoring-api:latest || true' }
     unsuccessful {   // failed or aborted: an abort after the deploy rolls back too
       // the container goes back to the image it ran before this build, with the same A/B split
       withCredentials([string(credentialsId: 'ml-db-password', variable: 'ML_DB_PASSWORD'),

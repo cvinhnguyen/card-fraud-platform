@@ -27,9 +27,9 @@ spec:
     - matches: [{path: {type: PathPrefix, value: /mcp/{{ .Values.server }}}}]
       backendRefs: [{group: agentgateway.dev, kind: AgentgatewayBackend, name: {{ .Release.Name }}}]
 ---
-# Who: an API key from agentgateway-api-keys. How much: a request rate limit. What: only the key of this server's
-# agent sees its tools (the rule runs once per tool, in tools/list and in tools/call); any other key, even a valid
-# one, sees no tool here.
+# Callers need an API key from agentgateway-api-keys, and the route has a request rate limit. Only the key of this
+# server's agent sees its tools: the rule runs once per tool, in tools/list and in tools/call. Any other key, even a
+# valid one, sees no tool here.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata:

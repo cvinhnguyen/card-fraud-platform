@@ -1,15 +1,17 @@
-"""Validate stage of DP1-DP3: Great Expectations on Spark DataFrames, one suite per pipeline.
+"""Validate stage of DP1-DP3 (the data pipelines from source to features): Great Expectations (GE) on Spark
+DataFrames, one suite per pipeline.
 
-Each check reads only the slice the run wrote (the exports of business day ds, the labels as of ds, the features of
-day ds), so the cost does not grow with the table. A run can load more than one day: two versions published in
-one scheduler loop share a run, and DP1 unpaused after missed days loads every export since the last one. So the
-day slices cover every business day after the suite's last passed check, up to ds; after a pass the day before,
-that is ds alone. Results go to
+Each check of an incremental table reads only the slice the run wrote (the exports of business day ds, the labels as
+of ds, the features of day ds), so its cost does not grow with the table. bronze.raw_card_authorizations, an append
+table, is the exception: it is checked in full. A run can load more than one day: two versions published in one
+scheduler loop share a run, and DP1 unpaused after missed days loads every export since the last one. So the day
+slices cover every business day after the suite's last passed check, up to ds. If the day before passed, the slice
+is ds alone. Results go to
   s3a://lakehouse/_validation/<suite>/ds=<ds>/results.json
 and the job always exits 0 when the checks ran: the Airflow task after it publishes the results (to S3 and
 DataHub) and then fails the run if any expectation failed, so the reason is recorded before the pipeline stops.
 
-GE 0.18 legacy API (`SparkDFDataset`, the same expect_* calls as the course's `ge.from_pandas`), run with the
+GE 0.18 legacy API (`SparkDFDataset`, the same expect_* calls as `ge.from_pandas`), run with the
 driver Python of /opt/venvs/ge in the Airflow image.
 
 Usage (inside Airflow; by hand from the scheduler container):
@@ -140,7 +142,8 @@ def last_passed(spark: SparkSession, suite: str, ds: dt.date) -> dt.date | None:
                    and n[3:] < ds.isoformat()), reverse=True)
     for day in days:   # a failed day's slice is still unchecked (DP1 loads it again: it never reached main)
         path = f"{OUT}/{suite}/ds={day}/results.json"
-        if fs.exists(spark._jvm.org.apache.hadoop.fs.Path(path)) and                 json.loads(spark.read.text(path, wholetext=True).first()[0])["success"]:
+        if (fs.exists(spark._jvm.org.apache.hadoop.fs.Path(path))
+                and json.loads(spark.read.text(path, wholetext=True).first()[0])["success"]):
             return dt.date.fromisoformat(day)
     return None
 

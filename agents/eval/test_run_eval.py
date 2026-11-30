@@ -13,6 +13,8 @@ def test_correct_needs_the_whole_fact():
     assert not correct("It costs 11,000,000 VND", [["1,000,000"]])
     assert not correct("within 160 days", [["60 days"]])
     assert not correct("It is not free.", [["free"]])
+    assert correct("No, it is free.", [["free"]])
+    assert correct("No, a stolen card cannot be unlocked.", [["cannot"]])
     assert not correct("The card does not need to be replaced", [["replaced"]])
 
 

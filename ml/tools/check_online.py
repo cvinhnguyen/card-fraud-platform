@@ -1,8 +1,8 @@
 """After materialization: the cards active on `ds` must be in Redis with exactly the stats DP3 wrote for them.
 
-Reads a sample of the offline rows of ds (event_timestamp = ds + 1, the night after the activity) with deltalake,
-then the same cards from the online store through Feast; a missing card, or a different value for a card with no
-newer offline row, fails the task.
+DP3 is the gold-to-features Spark job. This check reads a sample of DP3's offline rows of ds with deltalake
+(event_timestamp = ds + 1, the night after the activity), then the same cards from the online store through Feast.
+The task fails on a missing card, or on a different value for a card with no newer offline row.
 
 Usage: python ml/tools/check_online.py --repo ml/feature_repo --ds 2026-10-15 [--sample 200]
 """

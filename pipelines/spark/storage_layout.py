@@ -1,8 +1,8 @@
 """Lakehouse layout: the same fact data stored three ways, then the same queries on each.
 
   by_city   partitionBy(txn_city_raw) after a 200-way shuffle: up to 200 files per city -> small files
-  by_month  partitionBy(txn_month), version 0 naive (small files), 1 after OPTIMIZE (compaction),
-            2 after OPTIMIZE ZORDER BY (card_id) (data skipping on card lookups)
+  by_month  partitionBy(txn_month), read at its last three versions: naive (small files), after OPTIMIZE
+            (compaction), after OPTIMIZE ZORDER BY (card_id) (data skipping on card lookups)
 
 Queries: one card's transactions (fraud investigation), one month's spend by unit (reporting), one city's spend.
 Each query runs once to warm up, then RUNS times; files and bytes read come from the scan node of the last run
@@ -47,7 +47,7 @@ def scan_metrics(spark: SparkSession, label: str) -> tuple[int, float]:
 
 
 def bench(spark: SparkSession, name: str, df: DataFrame, queries: dict) -> None:
-    """Write df as one layout, then time each query and count the files it read."""
+    """Time each query on one layout and count the files it read."""
     for q, run in queries.items():
         label = f"{name} | {q}"
         spark.sparkContext.setJobDescription(label)
@@ -65,7 +65,7 @@ def bench(spark: SparkSession, name: str, df: DataFrame, queries: dict) -> None:
 
 if __name__ == "__main__":
     spark = SparkSession.builder.appName("p5_storage_layout").getOrCreate()
-    # ponytail: OPTIMIZE targets 1 GB files; at 1 GB of data that is one file per month and Z-order has nothing to skip.
+    # OPTIMIZE targets 1 GB files; at 1 GB of data that is one file per month and Z-order has nothing to skip.
     # 4 MB keeps the 100 GB shape (a month = many files); at 100 GB use the default.
     spark.conf.set("spark.databricks.delta.optimize.maxFileSize", 4 * 2**20)
     fact = spark.table("gold.fact_transaction")

@@ -5,7 +5,8 @@
 #   batch : spark master + worker, hive metastore (+ its postgres), trino; needs core running
 #   dbt   : spark thrift server for dbt-spark (needs batch)
 #   stream: flink jobmanager + taskmanager (PyFlink jobs in pipelines/flink/); needs core
-#   orch  : airflow (webserver, scheduler, its postgres); runs DP1-DP3 on batch + dbt
+#   orch  : airflow (webserver, scheduler, its postgres); runs the batch pipelines DP1-DP3 (ingest to bronze,
+#           bronze to silver and gold, gold to features) on batch + dbt
 #   gov   : datahub (gms, frontend, opensearch, its postgres) on the core Kafka; lineage + validation
 #   ml    : Layer 2 (MLflow, notebook, Redis + Postgres for Feast, pgvector, push jobs, Scoring API, Drift API)
 #   cicd  : Jenkins; pushes our images to GHCR (ghcr.io/cvinhnguyen), which the kind cluster pulls from
@@ -58,10 +59,10 @@ x-airflow-env: &airflow-env
     AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_SECRET_KEY}
     AIRFLOW__CORE__LOAD_EXAMPLES: "false"
     AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
-    # Added for Layer 2's live period (generate_drift.py), dated after the machine clock, when DP1 triggered DP2 / DP3 /
-    # feast_materialize (schedule None) with its own future logical date. They now run on dataset events, whose runs
-    # are dated when the event happens; the setting only applies to schedule None DAGs (today rag_ingest). Kept until
-    # a run of the live days through the dataset events shows it is no longer needed.
+    # Allows a triggered run with a logical date after the machine clock: Layer 2's live days (generate_drift.py) are
+    # dated in the future. It only applies to DAGs with schedule None, today rag_ingest. DP2, DP3 and
+    # feast_materialize run on dataset events, dated when the event happens. Remove it once a run of the live days
+    # through the dataset events works without it.
     AIRFLOW__SCHEDULER__ALLOW_TRIGGER_IN_FUTURE: "true"
     AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "false"
     # 1 gunicorn worker, 10 min to start: with 4 workers and the 120 s default it failed to start on a busy machine
@@ -143,7 +144,7 @@ services:
       retries: 10
       start_period: 20s
 
-  # ---------- batch (P3-P4) ----------
+  # ---------- batch ----------
 
   # Hive Metastore backend. Ours, so it is not inside the core banking database.
   metastore-db:
@@ -186,7 +187,7 @@ services:
       retries: 12
       start_period: 20s
 
-  # Write-Audit-Publish for the nightly export (EDAI-1 novel idea): bronze.raw_transactions is in the repository `bronze`;
+  # Write-Audit-Publish for the nightly export: bronze.raw_transactions is in the repository `bronze`;
   # DP1 appends each export on its own branch, validates it there and merges it into main (docs/data-platform/novel_lakefs_wap.md).
   # API, UI and S3 gateway on port 8000.
   lakefs:
@@ -237,7 +238,7 @@ services:
     volumes: &spark-volumes
       - ./conf/spark/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
       - ../pipelines/spark:/opt/jobs:ro
-      - spark_ivy:/opt/spark/work-dir   # event logs for the history server (named after the Ivy jar cache it held before P9)
+      - spark_ivy:/opt/spark/work-dir   # event logs for the history server (old name: it held the Ivy jar cache)
 
   spark-worker:
     image: fraud/spark:4.1.3
@@ -316,8 +317,8 @@ services:
       - ./conf/trino/catalog:/etc/trino/catalog:ro
 
   # Flink 2.2 session cluster; PyFlink jobs are submitted with `flink run -py /opt/flink/jobs/<job>.py`.
-  # UI on host 8088 (8081 is the Spark worker). ponytail: one TaskManager, 6 slots: the three live jobs take 3, so the
-  # hot-key demo (parallelism 4) runs with raw_landing cancelled; 7 slots if that gets in the way.
+  # UI on host 8088 (8081 is the Spark worker). One TaskManager with 6 slots. The three live jobs use 3 and the
+  # hot-key demo runs with parallelism 4, so cancel raw_landing before the demo, or raise the slots to 7.
   flink-jobmanager:
     build: ./flink
     image: fraud/flink:2.2.1
@@ -359,7 +360,7 @@ services:
     environment: *flink-env
     volumes: *flink-volumes
 
-  # ---------- orch (P7) ----------
+  # ---------- orch ----------
   # Airflow 2.10, LocalExecutor. Spark drivers run inside the scheduler (SparkSubmitOperator, client mode), so it
   # shares with the Spark containers: user 185 (spark), spark-defaults.conf, and the spark_ivy volume
   # (event logs, so Airflow-run jobs show in the history server). Connections, variables and the `spark` pool are
@@ -379,8 +380,9 @@ services:
       interval: 10s
       retries: 5
 
-  # One-shot: the release volume of the batch code (pipelines/airflow/release.sh seed). Only the first start writes:
-  # `local` = the working tree mounts, current -> local. Jenkins later installs releases and moves current.
+  # One-shot container that seeds the release volume of the batch code (pipelines/airflow/release.sh seed). It creates
+  # the release `local`, which links to the working tree mounts, and points the symlink `current` at it when `current`
+  # does not exist yet. Jenkins later installs releases and moves `current`.
   batch-release-init:
     image: fraud/airflow:2.10.5
     profiles: [orch]
@@ -488,10 +490,10 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     networks: [airflow-docker]
 
-  # ---------- gov (P8) ----------
+  # ---------- gov ----------
   # DataHub v1.5.0.6 (the course version) with its own Postgres and OpenSearch; it reuses the core Kafka
   # (system-update creates DataHub's topics, auto-create stays off). Heaps are capped to fit next to batch + orch in
-  # the 8 GB Docker VM. ponytail: no datahub-actions (UI-triggered ingestion); recipes run from Airflow instead.
+  # the 8 GB Docker VM. No datahub-actions container, so no UI-triggered ingestion; Airflow runs the recipes.
   datahub-db:
     image: postgres:16-alpine
     profiles: [gov]
@@ -600,7 +602,7 @@ services:
       - ./conf/datahub/user.props:/datahub-frontend/conf/user.props:ro
 
   # ---------- ml (Layer 2) ----------
-  # The ML platform's stateful services. Kubernetes workloads (KFP, KServe, the APIs) run in the kind cluster, whose
+  # The ML platform's stateful services. Kubernetes workloads (KFP, KServe and its model server) run in the kind cluster, whose
   # node joins this compose network (infra/k8s/up.sh), so pods reach these services by name.
   # Feast SQL registry (database feast) + MLflow backend store (database mlflow). Ours, not in core banking.
   ml-db:
@@ -689,7 +691,7 @@ services:
 
   # JupyterLab on the training image (ml/notebooks/): same library, Feast repo and Spark as the pipeline components.
   notebook:
-    image: fraud/ml-train:latest   # docker build -f ml/Dockerfile -t fraud/ml-train:latest .
+    image: ghcr.io/cvinhnguyen/fraud-ml-train:latest   # the last green release of the push jobs (code mounted below)
     profiles: [ml]
     container_name: notebook
     command: >-
@@ -713,9 +715,10 @@ services:
 
   # Feast push jobs: Flink's card_features_rt + card_device_seen -> online store (A) / offline Delta tables (B).
   # Two processes, two consumer groups: a slow Delta append never delays online freshness. B stays a single writer.
-  # Jenkins (ml/jobs/Jenkinsfile.stream) sets PUSH_JOBS_IMAGE to the released image in GHCR, tagged with the commit.
+  # Jenkins (ml/jobs/Jenkinsfile.stream) sets PUSH_JOBS_IMAGE to the released image in GHCR, tagged with the commit;
+  # the default :latest is the last green release. Every image comes from GHCR, none is built here.
   push-online:
-    image: ${PUSH_JOBS_IMAGE:-fraud/ml-train:latest}
+    image: ${PUSH_JOBS_IMAGE:-ghcr.io/cvinhnguyen/fraud-ml-train:latest}
     profiles: [ml]
     container_name: push-online
     command: [python3, /opt/ml/jobs/push_job.py, --to, online, --repo, /opt/ml/feature_repo, --batch, "2000"]
@@ -727,7 +730,7 @@ services:
     restart: unless-stopped
 
   push-offline:
-    image: ${PUSH_JOBS_IMAGE:-fraud/ml-train:latest}
+    image: ${PUSH_JOBS_IMAGE:-ghcr.io/cvinhnguyen/fraud-ml-train:latest}
     profiles: [ml]
     container_name: push-offline
     command: [python3, /opt/ml/jobs/push_job.py, --to, offline, --repo, /opt/ml/feature_repo, --batch, "50000",
@@ -736,10 +739,10 @@ services:
     restart: unless-stopped
 
   # Fraud Scoring API: Feast online features -> KServe predictor in kind (NodePort 31080) -> decision.
-  # Default: a local build. CI (services/scoring_api/Jenkinsfile) recreates it on ghcr.io/cvinhnguyen/fraud-scoring-api:<commit>.
+  # CI (services/scoring_api/Jenkinsfile) recreates it on ghcr.io/cvinhnguyen/fraud-scoring-api:<commit>, downloaded from
+  # GHCR; the default :latest is the last green release.
   scoring-api:
-    build: {context: ../services/scoring_api, target: runtime}
-    image: ${SCORING_API_IMAGE:-fraud/scoring-api:latest}
+    image: ${SCORING_API_IMAGE:-ghcr.io/cvinhnguyen/fraud-scoring-api:latest}
     profiles: [ml]
     container_name: scoring-api
     environment:
@@ -750,9 +753,9 @@ services:
       # pipeline (services/predictor/Jenkinsfile) sets it while a challenger runs.
       CHALLENGER_URL: http://fraud-control-plane:31081/v1/models/card-fraud-challenger:predict
       AB_PERCENT: ${AB_PERCENT:-0}
-      # used only for a model that sends no thresholds of its own (each version brings its MLflow tags t_low, t_high);
-      # set to model v1's validated ones (t_low at 1% FPR, t_high at 0.1% FPR):
-      # scores are calibrated to the real 0.3% fraud rate, so a 0.5 cut-off would decline almost nothing
+      # Fallback thresholds, used only for a model that sends none of its own (each version brings its MLflow tags
+      # t_low and t_high). They are model v1's validated values: t_low at a 1% false positive rate (FPR), t_high at
+      # 0.1% FPR. Scores are calibrated to the real 0.3% fraud rate, so a 0.5 cut-off would decline almost nothing.
       T_LOW: "0.0018"
       T_HIGH: "0.058"
       FEATURE_TIMEOUT_S: "0.2"
@@ -766,10 +769,10 @@ services:
 
   # Drift Detection API. Fed by the KServe payload logger: InferenceService card-fraud -> Knative Broker in kind ->
   # Trigger drift-detector -> http://drift-api:8000/v1/inference-events (infra/k8s/kserve-card-fraud.yaml).
-  # Default: a local build. CI (services/drift_api/Jenkinsfile) recreates it on ghcr.io/cvinhnguyen/fraud-drift-api:<commit>.
+  # CI (services/drift_api/Jenkinsfile) recreates it on ghcr.io/cvinhnguyen/fraud-drift-api:<commit>, downloaded from
+  # GHCR; the default :latest is the last green release.
   drift-api:
-    build: {context: ../services/drift_api, target: runtime}
-    image: ${DRIFT_API_IMAGE:-fraud/drift-api:latest}
+    image: ${DRIFT_API_IMAGE:-ghcr.io/cvinhnguyen/fraud-drift-api:latest}
     profiles: [ml]
     container_name: drift-api
     environment:
@@ -806,8 +809,8 @@ services:
               airflow_admin_password, cosign_key, cosign_password, ghcr_user, ghcr_token, ghcr_pull_token]
     mem_limit: 1g
 
-# ponytail: named volumes live in Docker's WSL disk. Before the 100 GB phase, move Docker Desktop's
-# disk image to E: (Settings > Resources > Advanced > Disk image location) instead of bind-mounting NTFS.
+# Named volumes live in Docker's WSL disk. Before the 100 GB run (docs/performance/scale_100g.md), move Docker
+# Desktop's disk image to E: (Settings > Resources > Advanced > Disk image location) instead of bind-mounting NTFS.
 volumes:
   lakefs_data:
   postgres_data:

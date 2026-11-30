@@ -1,10 +1,10 @@
-"""Property-based tests: rules that must hold for every input, not only for the examples above.
+"""Property-based tests: rules that must hold for every input, not only for the examples in test_logic.py.
 
   idempotency  ranking the same candidates twice gives the same answer (an agent asking twice gets the same chunks)
   invariance   the order the candidates arrive in does not change the answer (Feast's order is not trusted)
   shape        best first, never more than k, scores within [-1, 1]
   freshness    a count is either the stored value or 0, and a younger timestamp is never less fresh
-The freshness property also runs on the crosshair backend (symbolic execution of the rule).
+The "younger is never less fresh" test also runs on the crosshair backend (symbolic execution of the rule).
 """
 from datetime import datetime, timedelta, timezone
 

@@ -5,8 +5,9 @@
 Nothing is cleaned here: the raw copy is what replays, audits and lineage go back to. Kafka partition and offset are
 kept so any row can be traced to its message. pipelines/spark/ingest_bronze.py then loads the landing files into the Delta
 table bronze.raw_card_authorizations.
-ponytail: JSON, not Parquet. Flink's Parquet writer needs the Hadoop client jars on the classpath; JSON needs none,
-and Spark converts it to Delta in the next step anyway.
+
+Files are JSON lines, not Parquet: Flink's Parquet writer needs the Hadoop client jars on the classpath, JSON needs
+none, and Spark converts it to Delta in the next step anyway.
 
 A part file is closed at 64 MB or 30 minutes after it opened (the rollover default) and becomes visible on the next
 checkpoint (every 10 s). Until then it is an unfinished S3 multipart upload, so a reader never sees a half-written file.

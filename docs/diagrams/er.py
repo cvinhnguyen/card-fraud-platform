@@ -13,6 +13,7 @@ import importlib.util
 import sys
 from pathlib import Path
 
+# Load platform.py by path under another name: "platform" is also a stdlib module.
 _spec = importlib.util.spec_from_file_location("platform_diagrams", Path(__file__).with_name("platform.py"))
 assert _spec and _spec.loader
 P = sys.modules["platform_diagrams"] = importlib.util.module_from_spec(_spec)
@@ -125,7 +126,8 @@ GOLD = {
                                   col("created", "timestamp")],
 }
 
-# zone: tables, column layout (left to right, top to bottom), links (one table, column, many table, column, kind, side)
+# zone: tables, column layout (left to right, top to bottom), links (one table, column, many table, column, kind,
+# side), description under the title
 VIEWS = {
     "bronze": (BRONZE, [["raw_customers", "raw_accounts", "raw_cards", "raw_ref_province_mapping"],
                         ["raw_transactions", "raw_card_authorizations"], ["raw_disputes", "raw_merchants"]],
@@ -180,6 +182,7 @@ class Table:
         return self.y + HEAD + ROW * i + ROW / 2
 
     def svg(self):
+        """SVG of the table: a header with its name and zone, then one row per column."""
         fill, accent = ZONE[self.zone]
         x, y, w = self.x, self.y, self.w
         s = [f'<rect x="{x}" y="{y}" width="{w:.0f}" height="{self.h}" rx="8" fill="#ffffff" stroke="{accent}" '
@@ -225,6 +228,8 @@ def mark(x, y, d, kind):
 
 
 def view(zone):
+    """SVG of one zone: its tables placed column by column, each link routed through a lane between the columns
+    (or beside its column), then the legend."""
     tables, layout, links, desc = VIEWS[zone]
     placed, cols = {}, []
     x = LEFT

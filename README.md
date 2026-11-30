@@ -28,9 +28,9 @@ card-not-present, often abroad) and as account takeovers in the app (password re
 
 | Source | Owner | How it arrives | Problems it brings |
 |---|---|---|---|
-| Customers, accounts, cards, merchants, disputes | core banking (Postgres) | DP1 (ingest pipeline) reads it over JDBC | SCD2 history (slowly changing dimension type 2: every past version of a customer kept); province names before and after the 2025-07-01 reorganization (63 -> 34 units) |
+| Customers, accounts, cards, merchants, disputes | core banking (Postgres) | DP1 (ingest pipeline) reads it over JDBC (Java Database Connectivity) | SCD2 history (slowly changing dimension type 2: every past version of a customer kept); province names before and after the 2025-07-01 reorganization (63 -> 34 units) |
 | Settled transactions | core banking nightly export (files on S3) | DP1 loads the new export folders | 2% duplicates from export re-runs; auth columns added on 2024-07-01 (schema evolution); merchant and city skew |
-| Card authorizations | card network, through the bank's authorization switch | Kafka `card_authorizations` | late events from offline POS terminals; network-retry duplicates |
+| Card authorizations | card network, through the bank's authorization switch | Kafka `card_authorizations` | late events from offline POS (point-of-sale) terminals; network-retry duplicates |
 | App events | mobile app | Kafka `app_events` | events out of order within a session |
 | Fraud labels | disputes, reported days to weeks later | DP2 writes `gold.label_transaction` | label delay |
 | Card documents (terms, fees, disputes, authentication rules, FAQ) | product and legal teams | markdown files in `s3://bank-documents` | must be searchable by meaning and match what the agents cite |
@@ -78,22 +78,23 @@ realtime features within seconds of each payment.
 
 | Part | What it does | Docs |
 |---|---|---|
-| DP1, data pipeline: ingest to bronze | Spark copies the `core_banking` tables (JDBC), the daily export files (S3A, `mergeSchema` for the 2024-07-01 auth columns) and Flink's landing files into bronze `raw_*` Delta tables unchanged, then validates them. The export waits on a lakeFS branch until its checks pass (Layer 1 novel idea 2) | [spark_jobs.md](docs/data-platform/spark_jobs.md), [novel_lakefs_wap.md](docs/data-platform/novel_lakefs_wap.md) |
-| DP2, data pipeline: bronze to silver | Removes duplicates, maps the 63 old province names to the 34 units, fills `auth_method` for rows before 2024-07-01 (join skew: salting, AQE and broadcast compared in [`pipelines/spark/skew_join.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/skew_join.py)), then validates silver | [spark_jobs.md](docs/data-platform/spark_jobs.md) |
+| DP1, data pipeline: ingest to bronze | Spark copies the `core_banking` tables (JDBC), the daily export files (through S3A, Hadoop's S3 connector; `mergeSchema` for the 2024-07-01 auth columns) and Flink's landing files into bronze `raw_*` Delta tables unchanged, then validates them. The export waits on a lakeFS branch until its checks pass (Layer 1 novel idea 2) | [spark_jobs.md](docs/data-platform/spark_jobs.md), [novel_lakefs_wap.md](docs/data-platform/novel_lakefs_wap.md) |
+| DP2, data pipeline: bronze to silver | Removes duplicates, maps the 63 old province names to the 34 units, fills `auth_method` for rows before 2024-07-01, then validates silver. Its joins are broadcast joins, which beat salting and AQE (adaptive query execution) on the merchant join skew in [`pipelines/spark/skew_join.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/skew_join.py) | [spark_jobs.md](docs/data-platform/spark_jobs.md) |
 | DP2, data pipeline: silver to gold | dbt-spark builds the `dim_*` / `fact_*` star schema (SCD2 `dim_customer`, incremental fact, 22 dbt tests); Spark writes the fraud labels as known on each day; then validates gold | [spark_jobs.md](docs/data-platform/spark_jobs.md), [dbt_gold.md](docs/data-platform/dbt_gold.md) |
 | DP3, feature pipeline: gold to features | `feat_*` tables of per-card statistics over 30, 90 and 180 days; `event_timestamp` and `created` make them the Feast offline store | [spark_jobs.md](docs/data-platform/spark_jobs.md#dp3-features) |
 | Streaming jobs (Flink) | Read payments from Kafka (watermarks, late events, dedup, windows); write raw events as `landing/` JSON files for DP1 and realtime features to `card_features_rt`; find account takeover patterns in the app events with `MATCH_RECOGNIZE` (Layer 1 novel idea 1) | [flink_jobs.md](docs/data-platform/flink_jobs.md), [novel_flink_cep.md](docs/data-platform/novel_flink_cep.md) |
-| Push jobs | Two always-on containers ([`ml/jobs/push_job.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/ml/jobs/push_job.py)): `push-online` writes realtime features into Redis for scoring, `push-offline` appends them to Delta for training. Jenkins tests, builds and redeploys them | [feature_store.md](docs/ml-platform/feature_store.md), [cicd.md](docs/operations/cicd.md) |
+| Push jobs | Two always-on containers ([`ml/jobs/push_job.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/jobs/push_job.py)): `push-online` writes realtime features into Redis for scoring, `push-offline` appends them to Delta for training. Jenkins tests, builds and redeploys them | [feature_store.md](docs/ml-platform/feature_store.md), [cicd.md](docs/operations/cicd.md) |
 | Trino | SQL over every zone (`delta.<zone>.<table>`, the export as `lakefs.bronze.raw_transactions`); finds each table in the Hive Metastore and reads its Delta files from S3 | [schema_design.md](docs/data-platform/schema_design.md) |
 | Airflow | Runs the pipelines below and holds their connections and variables | [airflow.md](docs/data-platform/airflow.md) |
 | DataHub | Every zone's tables, the lineage each Spark job sends through OpenLineage, and validation results as assertions | [datahub.md](docs/data-platform/datahub.md), [openlineage.md](docs/data-platform/openlineage.md) |
 
 ### Pipelines on Airflow
 
-Each pipeline is one Airflow DAG (DP2 is two, one per zone) with its own Great Expectations validate stage, so bad
-data stops where it is found. Only DP1 runs on a clock. After its checks pass, each batch pipeline emits a dataset
-event for the zone it wrote (`lakehouse://bronze`, `silver`, `gold`, `features`), which starts the pipeline that reads
-that zone ([how, and why](docs/architecture.md#what-starts-each-batch-pipeline)).
+Each pipeline is one Airflow DAG (directed acyclic graph of tasks); DP2 is two, one per zone. Each has its own Great
+Expectations validate stage, so bad data stops where it is found. Of DP1 to DP3, only DP1 runs on a clock. After its
+checks pass, each batch pipeline emits a dataset event for the zone it wrote (`lakehouse://bronze`, `silver`, `gold`,
+`features`), which starts the pipeline that reads that zone
+([architecture.md, What starts each batch pipeline](docs/architecture.md#what-starts-each-batch-pipeline)).
 
 | Pipeline | Airflow DAG | Runs | Stages | Reads | Writes |
 |---|---|---|---|---|---|
@@ -112,9 +113,9 @@ Layer 2 trains, serves and watches the fraud model.
 
 | Part | What it does | Docs |
 |---|---|---|
-| Feast feature store ([`ml/feature_repo/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/ml/feature_repo)) | One definition of the model's 20 features: the offline store (lakehouse Delta tables, point-in-time joins in Spark) builds training sets, the online store (Redis) answers the Scoring API. The materialize pipeline brings the daily features, the push jobs the realtime and device features | [feature_store.md](docs/ml-platform/feature_store.md) |
-| Training pipeline (Kubeflow Pipelines on kind) | `train_fraud_model`, one pod per step: (1) labels as of a date, (2) the training set (Feast point-in-time join, saved as a new Delta version), (3) validate, (4) split by time, (5) a logistic-regression baseline and a distributed XGBoost on Spark executor pods, (6) evaluate against the baseline and `production`, (7) register in MLflow, tagged `passed` True or False. Only a passing model gets the alias `challenger` | [ml_training.md](docs/ml-platform/ml_training.md) |
-| Notebook | Explores the data and trains the first model with the same seven step functions; ends with both models saved and an MLflow run ([`ml/notebooks/fraud_model.ipynb`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/ml/notebooks/fraud_model.ipynb)) | [ml_training.md](docs/ml-platform/ml_training.md) |
+| Feast feature store ([`ml/feature_repo/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/edbe2a6/ml/feature_repo)) | One definition of the model's 20 features: the offline store (lakehouse Delta tables, point-in-time joins in Spark) builds training sets, the online store (Redis) answers the Scoring API. The materialize pipeline brings the daily features, the push jobs the realtime and device features | [feature_store.md](docs/ml-platform/feature_store.md) |
+| Training pipeline (Kubeflow Pipelines on kind) | `train_fraud_model` runs seven steps, one pod each: the labels as of a date, the training set (Feast point-in-time join, saved as a new Delta version), validation, a split by time, a logistic-regression baseline and a distributed XGBoost on Spark executor pods, an evaluation against the baseline and `production`, and registration in MLflow, tagged `passed` True or False. Only a passing model gets the alias `challenger` | [ml_training.md](docs/ml-platform/ml_training.md) |
+| Notebook | Explores the data and trains the first model with the same seven step functions; ends with both models saved and an MLflow run ([`ml/notebooks/fraud_model.ipynb`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/notebooks/fraud_model.ipynb)) | [ml_training.md](docs/ml-platform/ml_training.md) |
 | MLflow | Experiment runs with their data versions; the model registry, where alias `challenger` marks a candidate and `production` the served model | [ml_training.md](docs/ml-platform/ml_training.md#evaluation-and-promotion) |
 | KServe | InferenceService (Standard mode) serving the `production` model baked into the image | [serving.md](docs/ml-platform/serving.md) |
 | Fraud Scoring API | FastAPI: online features from Feast plus the KServe score give approve, step_up (a one-time password, OTP, or a biometric check) or decline; a rule fallback when the model is late or down | [serving.md](docs/ml-platform/serving.md) |
@@ -124,11 +125,11 @@ Five classes carry the ML logic:
 
 | Class | File | Job |
 |---|---|---|
-| `TrainingDataService` | [`ml/fraud_ml/data.py` L55](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/ml/fraud_ml/data.py#L55) | Labels as of a date, Feast point-in-time join, versioned training set (Delta) |
-| `FraudModelTrainer` | [`ml/fraud_ml/train.py` L27](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/ml/fraud_ml/train.py#L27) | Logistic-regression baseline + distributed `SparkXGBClassifier` |
-| `ModelEvaluator` | [`ml/fraud_ml/evaluate.py` L30](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/ml/fraud_ml/evaluate.py#L30) | Thresholds on validation, test metrics, gate vs baseline and `production` |
-| `ModelRegistry` | [`ml/fraud_ml/registry.py` L26](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/ml/fraud_ml/registry.py#L26) | MLflow logging, model versions and aliases |
-| `FraudScorer` | [`services/scoring_api/app/scorer.py` L34](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/services/scoring_api/app/scorer.py#L34) | Request -> features -> score -> decision, fallback when KServe is down |
+| `TrainingDataService` | [`ml/fraud_ml/data.py` L56](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/data.py#L56) | Labels as of a date, Feast point-in-time join, versioned training set (Delta) |
+| `FraudModelTrainer` | [`ml/fraud_ml/train.py` L27](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/train.py#L27) | Logistic-regression baseline + distributed `SparkXGBClassifier` |
+| `ModelEvaluator` | [`ml/fraud_ml/evaluate.py` L30](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/evaluate.py#L30) | Thresholds on validation, test metrics, gate vs baseline and `production` |
+| `ModelRegistry` | [`ml/fraud_ml/registry.py` L26](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/registry.py#L26) | MLflow logging, model versions and aliases |
+| `FraudScorer` | [`services/scoring_api/app/scorer.py` L34](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/services/scoring_api/app/scorer.py#L34) | Request -> features -> score -> decision, fallback when KServe is down |
 
 ### Layer 3: LLM and agent platform
 
@@ -142,7 +143,7 @@ documents. Every call passes one gateway that decides what each agent may do.
 | Support chat | The support staff's page (`support.<domain>`, behind NGINX). It sends each question to the gateway route `/a2a/coordinator`, adding its API key server side | [agents.md](docs/llm-platform/agents.md) |
 | agentgateway | The one entry for every agent call: the chat's question (`/a2a/coordinator`), LLM prompts (`/v1`), tool calls (MCP, `/mcp`) and agent-to-agent calls (A2A). From each caller's API key it decides which routes and tools that agent may call, limits its requests and tokens per minute, and masks card numbers, emails, phone numbers and citizen IDs before a prompt reaches the model | [llm_platform.md](docs/llm-platform/llm_platform.md), [agents.md](docs/llm-platform/agents.md) |
 | Coordinator agent | Takes the question from the gateway and asks the two specialist agents over A2A | [agents.md](docs/llm-platform/agents.md) |
-| Card-data and risk agents | kagent agents that call their MCP tools through the gateway; 2 to 4 replicas each, scaled by KEDA | [agents.md](docs/llm-platform/agents.md) |
+| Card-data and risk agents | kagent agents that call their MCP tools through the gateway; 2 to 4 replicas each, scaled by KEDA (Kubernetes event-driven autoscaling) | [agents.md](docs/llm-platform/agents.md) |
 | card-data-mcp, fraud-score-mcp, policy-rag-mcp | Three MCP servers from one FastAPI code base (pydantic, `/healthz` + `/readyz` probes, async), one Helm release each. card-data returns a card's features and a policy chunk by id, and is also the Web API; fraud-score asks the Scoring API; policy-rag searches the policies | [agents.md](docs/llm-platform/agents.md) |
 | llm-d | The InferencePool `qwen3-8b` and its endpoint picker, which chooses a model server for each prompt | [llm_platform.md](docs/llm-platform/llm_platform.md) |
 | llama.cpp | Model servers on the host GPU (GTX 1070): Qwen3-8B Q4_K_M for chat, Qwen3-Embedding-0.6B for vectors | [llm_platform.md](docs/llm-platform/llm_platform.md) |
@@ -165,7 +166,7 @@ box). Arrows follow the data and carry it as their label; a call without data (B
 | R | Streaming features | continuous | Kafka -> Flink -> Kafka -> push jobs -> Redis (online) and Delta (offline) |
 | B | Batch data | daily, Airflow | Postgres + export files -> DP1 (bronze) -> DP2 silver -> DP2 gold -> DP3 (`feat_*`) -> materialize pipeline -> Redis; each starts on the dataset event of the zone it reads |
 | T | Training and deploy | ML engineer | lakehouse -> notebook / training pipeline -> MLflow -> model image -> KServe |
-| M | Monitoring and retraining | live + daily | KServe payload logger -> Knative Broker -> Drift API (PSI); data drift pipeline (PR-AUC, PSI) -> MLflow -> training pipeline run |
+| M | Monitoring and retraining | live + daily | KServe payload logger -> Knative Broker -> Drift API (PSI); data drift pipeline (PR-AUC, the area under the precision-recall curve, and PSI) -> MLflow -> training pipeline run |
 
 Every numbered arrow, one line each: [docs/architecture.md](docs/architecture.md#numbered-arrows).
 
@@ -181,36 +182,37 @@ searches the chunks and vectors that the RAG data pipeline writes into a second 
 |---|---|---|---|
 | A | Agent conversation | support staff, every question | NGINX -> support chat -> gateway -> coordinator -> gateway -> card-data / risk agents -> gateway -> MCP servers card-data (Redis, pgvector), fraud-score (Scoring API), policy-rag (embeddings, pgvector); LLM calls -> gateway -> llm-d -> llama.cpp |
 | K | Knowledge ingest | RAG data pipeline `rag_ingest`, per release | bank documents (S3) -> chunks -> embeddings -> pgvector online + Parquet offline -> DataHub checks and lineage |
-| C | CI/CD | developer push | GitHub -> Jenkins (prompts from Langfuse, model aliases from MLflow) -> signed image in GHCR -> deploy -> gates (signed images, eval gate) -> live release with its version; a failed gate rolls back |
+| C | CI/CD | developer push | GitHub -> Jenkins (prompts from Langfuse, model aliases from MLflow) -> signed image in GHCR (GitHub Container Registry) -> deploy -> gates (signed images, eval gate) -> live release with its version; a failed gate rolls back |
 | O | Observability and scaling | continuous | gateway + MCP metrics -> Prometheus -> Grafana and KEDA (agent replicas 2-4); agent spans -> Jaeger |
 
 Every Layer 3 arrow, one line each: [docs/architecture.md](docs/architecture.md#numbered-arrows-layer-3).
 
 ### Deployment
 
-Everything runs on one Windows PC, except the Azure resources of an IaC run and the SaaS used over the internet.
+Everything runs on one Windows PC, except the Azure resources of an IaC (infrastructure as code) run and the SaaS used over the internet.
 
 ![Deployment: host tools and model servers, compose profiles in the Docker Desktop VM, the kind cluster's namespaces, Azure and the SaaS](docs/images/platform-deployment.png)
 
 | Where | What runs there | Docs |
 |---|---|---|
 | The Windows PC (16 GB RAM, GTX 1070) | All of Layers 1-3. The compose profiles start what a phase needs; the kind cluster (joined to the compose network) holds Kubeflow Pipelines and KServe for Layer 2 and all of Layer 3, one namespace per part. The two llama.cpp model servers run on the host next to the GPU; the cluster reaches them through `host.docker.internal` | this README |
-| Azure (`rg-cardfraud-dev`, Poland Central) | Only during an IaC run: Terraform creates the network, a VM, AKS and a container registry; Ansible deploys the fraud model server and node_exporter to the VM; AKS runs the same model image from the registry. `terraform destroy` removes it all | [iac.md](docs/operations/iac.md) |
+| Azure (`rg-cardfraud-dev`, Poland Central) | Only during an IaC run: Terraform creates the network, a VM, AKS (Azure Kubernetes Service) and a container registry; Ansible deploys the fraud model server and node_exporter to the VM; AKS runs the same model image from the registry. `terraform destroy` removes it all | [iac.md](docs/operations/iac.md) |
 | SaaS | GitHub (Jenkins polls it), Langfuse Cloud EU (agent prompts, eval experiments), Groq (side B of the LLM A/B test), Let's Encrypt with DuckDNS (the HTTPS certificate) | [cicd.md](docs/operations/cicd.md), [ab_testing.md](docs/llm-platform/ab_testing.md), [edge_security.md](docs/operations/edge_security.md) |
 
-The rest of the platform is containers and Helm charts that could run on Azure too, but the Azure for Students
-subscription keeps it on the PC: 6 vCPU and 3 public IPs per region, a quota of 0 for the T4, A10, A100 and H100 GPU
-families, and $100 of credit, which a 16 GB VM would use up in about 18 days ([what would move where, and the
-numbers](docs/operations/iac.md#why-not-all-of-it-on-azure)).
+The rest of the platform is containers and Helm charts that could run on Azure too. The Azure for Students
+subscription keeps it on the PC. It allows 6 vCPU and 3 public IPs per region and a quota of 0 for the T4, A10, A100
+and H100 GPU families. Its $100 of credit would last a 16 GB VM about 18 days
+([iac.md, Why not all of it on Azure](docs/operations/iac.md#why-not-all-of-it-on-azure)).
 
 ### CI/CD
 
 Jenkins runs 11 pipelines, one per deployable unit. Each tests a change, versions it, deploys it, checks the running
-unit and brings back the version before when the check fails. The picture draws each pipeline step by step, by layer:
-the model release (MLflow aliases to KServe), the agent release (Langfuse prompts to the Agents, two pipelines) and the
-other eight ([docs/architecture.md](docs/architecture.md#cicd), [cicd.md](docs/operations/cicd.md)).
+unit and brings back the version before when the check fails. Images go through GHCR: Jenkins pushes them, and compose
+and the kind node pull them. The picture draws each pipeline step by step, grouped by where it deploys: six to Docker
+Compose, five to the kind cluster
+([docs/architecture.md](docs/architecture.md#cicd), [cicd.md](docs/operations/cicd.md)).
 
-![CI/CD: the path every release shares, then each of the 11 pipelines step by step with its check and rollback](docs/images/platform-cicd.png)
+![CI/CD: what starts a release, Jenkins and its credentials, GHCR, then the 11 pipelines by where they deploy, each with its check and rollback](docs/images/platform-cicd.png)
 
 ## Repo structure
 
@@ -224,13 +226,13 @@ pipelines/            Layer 1 data pipelines, and the Layer 3 RAG pipeline's CI
   dbt/                dbt-spark project: gold models and tests
   flink/              PyFlink jobs (mounted at /opt/flink/jobs) and their check scripts
   rag/                Jenkinsfile of the RAG data pipeline
-ml/                   Layer 2 ML code (Dockerfile = the fraud/ml-train code image, also the image the RAG steps run in)
+ml/                   Layer 2 ML code (Dockerfile = the code image ghcr.io/cvinhnguyen/fraud-ml-train, also run by the RAG steps)
   feature_repo/       Feast repo card_fraud: entities, sources, feature views, on-demand features, feature services
   feature_repo_kb/    Feast repo card_support_kb (Layer 3): policy chunks and their vectors (pgvector)
   fraud_ml/           library: the 5 classes above and the 7 pipeline steps
   pipelines/          Kubeflow pipeline train_fraud_model (.py) and its compiled .yaml
   jobs/               push jobs, drift job, rag_ingest.py (RAG steps), Jenkinsfile.stream
-  tools/              run by hand: replay_scoring, check_online, drift_by_day, stream_smoke
+  tools/              run by hand: replay_scoring, check_online, drift_by_day, ab_report, stream_smoke
   notebooks/          fraud_model.ipynb, executed with outputs (models/ = the saved models, gitignored)
 services/             scoring_api (FastAPI), drift_api (FastAPI), predictor (KServe custom model)
   card_support_mcp/   Layer 3: the three MCP servers (one code base, MCP_SERVER picks one): app, tests, Helm chart + values per server (gateway route, tool access), Jenkinsfile
@@ -246,7 +248,7 @@ infra/                docker-compose (profiles), secrets bootstrap (make_env.py,
   terraform/          Azure: modules network / vm / aks / acr, envs/dev
   ansible/            roles that configure the VM and deploy the model server on it
   benchmark/          inference-perf load test of the model server, results
-  conf/               service configs (Spark, Hive, Trino, SeaweedFS, DataHub, notebook)
+  conf/               service configs (Spark, Hive, Trino, notebook, init SQL of ml-db and vector-db); make_env.py adds SeaweedFS and DataHub
   sql/                Postgres serving SQL (indexes + EXPLAIN)
 docs/                 architecture.md, then one folder per area (data-platform/, performance/, ml-platform/,
                       llm-platform/, operations/); images/ = screenshots and diagrams; diagrams/ = the scripts that draw
@@ -301,9 +303,8 @@ docker compose -f infra/docker-compose.yaml --profile core --profile batch --pro
 docker exec airflow-scheduler airflow dags backfill dp1_source_to_bronze -s 2026-10-12 -e 2026-10-15   # DP2/DP3 follow on the events
 
 # Layer 2: Feast, MLflow, notebook, APIs (profile ml); KFP + KServe on kind
-docker build -t fraud/ml:0.1 infra/ml                              # dependencies image, on top of fraud/spark:4.1.3 (batch profile build)
-docker build -f ml/Dockerfile -t fraud/ml-train:latest .           # code image: notebook, push jobs, KFP steps, RAG steps
-docker compose -f infra/docker-compose.yaml --profile core --profile ml up -d
+docker build -t fraud/ml:0.1 infra/ml                              # dependencies image: Jenkins builds the code image on it
+docker compose -f infra/docker-compose.yaml --profile core --profile ml up -d   # notebook, push jobs, APIs: images from GHCR (:latest)
 docker compose -f infra/docker-compose.yaml exec notebook feast -c /opt/ml/feature_repo apply   # order + bootstrap: docs/ml-platform/feature_store.md
 bash infra/k8s/up.sh && bash infra/k8s/platform.sh                 # kind cluster, KFP 2.17, KServe 0.21
 pip install kfp==2.17.0 kfp-kubernetes==2.17.0                      # host venv: the KFP client
@@ -357,11 +358,11 @@ Passwords are in `infra/.env`.
 | DataHub | http://127.0.0.1:9002 (user `datahub`) |
 | MLflow | http://127.0.0.1:5000 |
 | Jupyter | http://127.0.0.1:8899 (token `JUPYTER_TOKEN`) |
-| KFP UI | http://127.0.0.1:31880 (port-forward, `infra/k8s/platform.sh`) |
+| KFP (Kubeflow Pipelines) UI | http://127.0.0.1:31880 (port-forward, `infra/k8s/platform.sh`) |
 | Scoring API | http://127.0.0.1:8000/docs |
 | Drift API | http://127.0.0.1:8002/docs |
 | Jenkins | http://127.0.0.1:8095 (user `admin`) |
-| Layer 3, behind NGINX | https://agents, registry, grafana, logs, traces and api `.cvinhnguyen.duckdns.org` (user `admin`, `EDGE_ADMIN_PASSWORD`; Grafana has its own login) |
+| Layer 3, behind NGINX | https://support, agents, registry, grafana, logs, traces and api `.cvinhnguyen.duckdns.org` (user `admin`, `EDGE_ADMIN_PASSWORD`; Grafana has its own login) |
 
 ## Docs
 
@@ -371,25 +372,25 @@ covers what one part does and why the bank needs it, how it works, how to run it
 ### Data platform (Layer 1)
 
 Folder:
-[docs/data-platform/](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/docs/data-platform)
+[docs/data-platform/](https://github.com/cvinhnguyen/card-fraud-platform/tree/edbe2a6/docs/data-platform)
 
 | Doc | What it tells you |
 |---|---|
 | [Data characteristics](docs/data-platform/data_characteristics.md) | what the synthetic data contains and which real-world problems it carries, at what measured rate |
-| [Schema design](docs/data-platform/schema_design.md) | the lakehouse zones, each table's grain and the jobs that write and read it; ER diagrams of bronze, silver and gold |
+| [Schema design](docs/data-platform/schema_design.md) | the lakehouse zones, each table's grain and the jobs that write and read it; ER (entity-relationship) diagrams of bronze, silver and gold |
 | [Airflow](docs/data-platform/airflow.md) | what starts each pipeline, its check tasks, backfill |
 | [Spark jobs](docs/data-platform/spark_jobs.md) | DP1, DP2 and DP3 job by job: dedup, province mapping, labels, features |
 | [dbt-spark gold](docs/data-platform/dbt_gold.md) | the gold star schema in dbt, compared row by row with a PySpark build |
 | [Flink jobs](docs/data-platform/flink_jobs.md) | late events, duplicates, live features, the hot key, each checked against the truth |
 | [DataHub](docs/data-platform/datahub.md) | the data catalog: every table, its lineage and its check results |
 | [OpenLineage](docs/data-platform/openlineage.md) | how each Spark job reports what it read and wrote, without lineage code |
-| Layer 1 novel idea 1: [Flink CEP](docs/data-platform/novel_flink_cep.md) | account takeover patterns found in seconds with `MATCH_RECOGNIZE` |
+| Layer 1 novel idea 1: [Flink CEP](docs/data-platform/novel_flink_cep.md) | CEP (complex event processing): account takeover patterns found in seconds with `MATCH_RECOGNIZE` |
 | Layer 1 novel idea 2: [Write-Audit-Publish](docs/data-platform/novel_lakefs_wap.md) | the nightly export is checked on a lakeFS branch before readers see it |
 
 ### Performance
 
 Folder:
-[docs/performance/](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/docs/performance)
+[docs/performance/](https://github.com/cvinhnguyen/card-fraud-platform/tree/edbe2a6/docs/performance)
 
 | Doc | What it tells you |
 |---|---|
@@ -401,7 +402,7 @@ Folder:
 ### ML platform (Layer 2)
 
 Folder:
-[docs/ml-platform/](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/docs/ml-platform)
+[docs/ml-platform/](https://github.com/cvinhnguyen/card-fraud-platform/tree/edbe2a6/docs/ml-platform)
 
 | Doc | What it tells you |
 |---|---|
@@ -413,11 +414,11 @@ Folder:
 ### LLM and agent platform (Layer 3)
 
 Folder:
-[docs/llm-platform/](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/docs/llm-platform)
+[docs/llm-platform/](https://github.com/cvinhnguyen/card-fraud-platform/tree/edbe2a6/docs/llm-platform)
 
 | Doc | What it tells you |
 |---|---|
-| [LLM platform](docs/llm-platform/llm_platform.md) | the model servers, the router and the gateway's LLM route (keys, limits, PII masking) |
+| [LLM platform](docs/llm-platform/llm_platform.md) | the model servers, the router and the gateway's LLM route (keys, limits, masking of personal data, or PII) |
 | [LLM benchmark](docs/llm-platform/llm_benchmark.md) | model server speed and the configuration kept |
 | [Agents](docs/llm-platform/agents.md) | the agents and tools, one question end to end, who may call what |
 | [RAG pipeline](docs/llm-platform/rag_pipeline.md) | how the bank's documents become searchable for the agents |
@@ -427,7 +428,7 @@ Folder:
 ### Operations
 
 Folder:
-[docs/operations/](https://github.com/cvinhnguyen/card-fraud-platform/tree/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/docs/operations)
+[docs/operations/](https://github.com/cvinhnguyen/card-fraud-platform/tree/edbe2a6/docs/operations)
 
 | Doc | What it tells you |
 |---|---|

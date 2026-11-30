@@ -6,7 +6,7 @@ day carried by that event (common.DAY). No pipeline triggers it; run by hand, it
 | Task | What it does |
 |---|---|
 | `build_features` | Spark: per card and active day L, windows over the 30/90/180 days up to L, `event_timestamp` = L + 1 day 00:00 (the night after), `created` = build time; the job re-counts 500 random rows by brute force and fails on any difference (leakage check) |
-| `validate_dp3` | GE on the rows of activity on the business day: one row per card, no NULL keys / timestamps, counts >= 0, ratios in [0, 1] |
+| `validate_dp3` | Great Expectations (GE) on the rows of activity on the business day: one row per card, no NULL keys / timestamps, counts >= 0, ratios in [0, 1] |
 | `publish_features` | Airflow dataset event `lakehouse://features`: the feature table has a new checked version (starts `feast_materialize`) |
 """
 from datetime import datetime

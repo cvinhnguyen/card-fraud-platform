@@ -1,11 +1,12 @@
-"""P9: the silver dedup of build_silver.py at scale, on export dates of the 100 GB dataset (docs/performance/scale_100g.md).
+"""The silver dedup of build_silver.py at scale, on export dates of the 100 GB dataset (docs/performance/scale_100g.md).
 
 Scope, --batch-days:
   0 (global)  every selected export date in one job, as a one-shot backfill would run it
   N (batched) N export dates per job, appended to the same Delta table. Correct because a duplicate comes from
-              re-running one nightly export, so both copies share an export_date (generator: gen_day); DP2 relies
-              on the same fact when it dedups only the new export dates. Memory and shuffle disk stay those of one
-              batch, and the total grows linearly with the number of dates.
+              re-running one nightly export, so both copies share an export_date (generator: gen_day). DP2 (bronze
+              to silver) also dedups only the new export dates, and its MERGE on transaction_id catches a repeat in
+              a later export too. Memory and shuffle disk stay those of one batch, and the total grows linearly with
+              the number of dates.
 
 How, --method:
   window     row_number over transaction_id ordered by created_ts desc (build_silver.py): every row, every column
@@ -51,7 +52,7 @@ def clean(spark: SparkSession, dates: list[str], method: str):
     """build_silver.build_transactions on these export dates: latest created_ts per transaction_id, units."""
     raw = (spark.read.option("basePath", SRC).option("mergeSchema", "true")
            .parquet(*[f"{SRC}/export_date={d}" for d in dates]))
-    if "auth_method" not in raw.columns:   # every date of the batch before 2024-07-01
+    if "auth_method" not in raw.columns:   # every date of the batch up to 2024-07-01
         raw = raw.withColumn("auth_method", F.lit(None).cast("string"))
     out = (latest(raw, method)
            .withColumn("auth_method", F.coalesce("auth_method", F.lit(UNKNOWN_AUTH)))
@@ -62,7 +63,7 @@ def clean(spark: SparkSession, dates: list[str], method: str):
 
 
 def spill_gb(spark: SparkSession) -> tuple[float, float]:
-    """(memory, disk) bytes spilled by all stages of this application, from the Spark REST API."""
+    """(memory, disk) GB spilled by all stages of this application, from the Spark REST API."""
     sc = spark.sparkContext
     stages = json.load(urllib.request.urlopen(f"{sc.uiWebUrl}/api/v1/applications/{sc.applicationId}/stages"))
     return (sum(s["memoryBytesSpilled"] for s in stages) / 1e9, sum(s["diskBytesSpilled"] for s in stages) / 1e9)

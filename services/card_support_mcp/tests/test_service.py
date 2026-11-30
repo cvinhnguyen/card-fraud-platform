@@ -11,8 +11,13 @@ from tests.conftest import CARD, NOW, FakeEmbedder, FakeFeatures, FakeKnowledge,
 async def test_card_data_found_with_aged_realtime(service):
     data = await service.card_data("card_00001")
     assert data.found and data.profile.network == "visa" and data.daily.txn_count_30d == 12
-    assert data.daily.last_active_day.isoformat() == "2026-10-19T00:00:00+00:00"
+    assert data.daily.last_active_day.isoformat() == "2026-10-18T00:00:00+00:00"   # stats_ts is the midnight after
     assert (data.realtime.auth_count_10m, data.realtime.minutes_since_last_auth) == (3, 5.0)
+
+
+async def test_card_data_without_daily_stats():
+    svc = make_service(features=FakeFeatures(values=CARD | {"stats_ts": None}))
+    assert (await svc.card_data("card_00001")).daily.last_active_day is None
 
 
 async def test_card_data_stale_realtime_is_zero():

@@ -18,12 +18,12 @@ NEW_VALUE = {   # key -> how to make its value; keys added later are appended to
     "CORE_DB_PASSWORD": lambda: secrets.token_urlsafe(24),
     "S3_ACCESS_KEY": lambda: f"fraud{secrets.token_hex(6)}",
     "S3_SECRET_KEY": lambda: secrets.token_urlsafe(32),
-    "METASTORE_DB_PASSWORD": lambda: secrets.token_urlsafe(24),   # P3: Hive Metastore backend
-    "AIRFLOW_DB_PASSWORD": lambda: secrets.token_urlsafe(24),     # P7: Airflow metadata database
+    "METASTORE_DB_PASSWORD": lambda: secrets.token_urlsafe(24),   # Hive Metastore backend (profile batch)
+    "AIRFLOW_DB_PASSWORD": lambda: secrets.token_urlsafe(24),     # Airflow metadata database (profile orch)
     "AIRFLOW_FERNET_KEY": lambda: base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),   # encrypts connections
     "AIRFLOW_SECRET_KEY": lambda: secrets.token_urlsafe(32),      # webserver session signing
     "AIRFLOW_ADMIN_PASSWORD": lambda: secrets.token_urlsafe(16),  # UI user `admin`
-    "DATAHUB_DB_PASSWORD": lambda: secrets.token_urlsafe(24),     # P8: DataHub metadata database
+    "DATAHUB_DB_PASSWORD": lambda: secrets.token_urlsafe(24),     # DataHub metadata database (profile gov)
     "DATAHUB_SECRET": lambda: secrets.token_urlsafe(32),          # frontend session signing
     "DATAHUB_TOKEN_SIGNING_KEY": lambda: base64.b64encode(secrets.token_bytes(32)).decode(),
     "DATAHUB_TOKEN_SALT": lambda: secrets.token_urlsafe(24),
@@ -65,6 +65,7 @@ def main() -> None:
             f.writelines(f"{k}={NEW_VALUE[k]()}\n" for k in missing)
         print(f"{ENV_FILE}: added {', '.join(missing)}")
     if not S3_FILE.exists():
+        S3_FILE.parent.mkdir(parents=True, exist_ok=True)
         env = read_env()
         identity = {"name": "admin", "credentials": [{"accessKey": env["S3_ACCESS_KEY"], "secretKey": env["S3_SECRET_KEY"]}],
                     "actions": ["Admin", "Read", "Write", "List", "Tagging"]}

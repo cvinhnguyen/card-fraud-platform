@@ -1,7 +1,7 @@
 # Jenkins deploys with this ServiceAccount, not with cluster-admin: full rights only in the namespaces the MCP server
 # and agents charts write to (their releases, their gateway routes and policies), nothing elsewhere. In `serving` (the
 # model server pipeline) a narrower Role: InferenceServices, the drift feed's Broker and Trigger, read access to the
-# rollout, and of the Secrets only the image pull secret ghcr-pull.
+# rollout, and for Secrets: create new ones, but read and change only the image pull secret ghcr-pull.
 apiVersion: v1
 kind: Namespace
 metadata:

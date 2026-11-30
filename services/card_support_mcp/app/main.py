@@ -1,6 +1,6 @@
-"""Card support MCP servers: one code base, three servers. MCP_SERVER picks the server; each one runs as its own
-Deployment (Helm release) and serves its tools twice: as MCP on /mcp (streamable HTTP, stateless, for the agents
-through agentgateway) and as REST under /v1 (for people, the tests and the load test).
+"""Card support MCP servers: one code base, three servers. MCP_SERVER picks the server, and each one runs as its own
+Deployment (Helm release). A server offers its tools twice. The agents call them as MCP on /mcp through agentgateway
+(streamable HTTP, stateless). People, the tests and the load test call them as REST under /v1.
 
   server       tools                             REST                                        reads
   card-data    get_card_data, get_policy_chunk   GET /v1/cards/{id}, GET /v1/chunks/{id}     Feast online: Redis, pgvector

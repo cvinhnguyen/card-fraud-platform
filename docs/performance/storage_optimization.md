@@ -1,13 +1,13 @@
 # Storage optimization
 
-Layout on disk decides read speed: an analyst opening one card's last 90 days wants the answer at once, and a
-monthly report should not open thousands of tiny files. Spark and Trino scan the lakehouse (Delta tables on
+How the data is laid out on disk sets how fast queries read it. An analyst opening one card's last 90 days wants the
+answer at once, and a monthly report should not open thousands of tiny files. Spark and Trino scan the lakehouse (Delta tables on
 SeaweedFS); the serving database (Postgres) answers small queries from people. The lakehouse is tuned by file layout
 (how rows are split into files and sorted inside them), Postgres by indexes, each measured before and after.
 
 | | |
 |---|---|
-| Code | [`pipelines/spark/storage_layout.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/storage_layout.py), [`pipelines/spark/load_serving.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/load_serving.py), [`infra/sql/serving_indexes.sql`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/sql/serving_indexes.sql) |
+| Code | [`pipelines/spark/storage_layout.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/storage_layout.py), [`pipelines/spark/load_serving.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/load_serving.py), [`infra/sql/serving_indexes.sql`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/sql/serving_indexes.sql) |
 | Runs on | Spark jobs: compose profile `batch` (inside `spark-master`); Postgres: compose service `postgres` (profile `core`), database `serving` |
 | Reads | `gold.fact_transaction`, `gold.dim_merchant` |
 | Writes | the benchmark tables under `s3a://lakehouse/lab/` (not registered in the metastore); Postgres `serving.mart.obt_card_txn` |
@@ -19,7 +19,7 @@ SeaweedFS); the serving database (Postgres) answers small queries from people. T
 |---|---|---|---|
 | [Lakehouse](#lakehouse-layout) | card lookup on the month-partitioned table: 14.8 s, 6,800 small files | `OPTIMIZE ZORDER BY (card_id)`: small files packed, rows sorted by card | 0.71 s, 34 files |
 | [Postgres](#serving-database-postgres) | one card's payments: Parallel Seq Scan, 78.5 ms | B-tree `(card_id, txn_ts DESC)` | Index Scan, 0.053 ms |
-| Postgres | 7-day spend per unit: Parallel Seq Scan, 68.6 ms | BRIN (block range) index `(txn_ts)` | Bitmap Heap Scan, 17.0 ms |
+| Postgres | 7-day spend per province-level unit: Parallel Seq Scan, 68.6 ms | BRIN (block range) index `(txn_ts)` | Bitmap Heap Scan, 17.0 ms |
 
 ## Where it fits
 
@@ -28,6 +28,17 @@ SeaweedFS); the serving database (Postgres) answers small queries from people. T
   ([schema_design.md](../data-platform/schema_design.md)).
 - A Spark job copies the last 180 days of `fact_transaction` to the serving database for dashboards and analysts.
 - The benchmark tables under `s3a://lakehouse/lab/` are not in the metastore and touch nothing the pipelines read.
+
+## How it works
+
+1. `storage_layout.py` writes `gold.fact_transaction` to `s3a://lakehouse/lab/` twice, partitioned by raw city and by
+   month ([Writes](#writes-small-files-before-packed-files-after)).
+2. It runs `OPTIMIZE`, then `OPTIMIZE ZORDER BY (card_id)`, on the month layout and times three queries on every
+   layout ([Queries on each layout](#queries-on-each-layout)).
+3. `load_serving.py` copies the last 180 days of `fact_transaction` into the Postgres table `mart.obt_card_txn`
+   ([Serving database](#serving-database-postgres)).
+4. `serving_indexes.sql` runs both query patterns with `EXPLAIN` before and after it adds a B-tree and a BRIN index
+   ([Serving database](#serving-database-postgres)).
 
 ## Run it
 
@@ -49,10 +60,10 @@ docker compose -f infra/docker-compose.yaml exec -T postgres sh -c 'psql -U "$PO
 
 ## Lakehouse layout
 
-[`pipelines/spark/storage_layout.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/storage_layout.py)
+[`pipelines/spark/storage_layout.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/storage_layout.py)
 writes `gold.fact_transaction` (7.9M rows) to `s3a://lakehouse/lab/` after a 200-way shuffle, as a job writes after a
 join or aggregation. Each query is the median of 3 runs after a warm-up; files and bytes read come from the scan node
-of the Spark SQL metrics (REST API, [`pipelines/spark/storage_layout.py` L34-L46](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/storage_layout.py#L34-L46)).
+of the Spark SQL metrics (REST API, [`pipelines/spark/storage_layout.py` L34-L46](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/storage_layout.py#L34-L46)).
 
 ### Writes: small files before, packed files after
 
@@ -65,7 +76,7 @@ of the Spark SQL metrics (REST API, [`pipelines/spark/storage_layout.py` L34-L46
 
 Each shuffle task holds rows of every partition value and writes one file per value: 200 tasks × 64 raw
 city names = 12,800 files, 200 × 34 months = 6,800, most a few dozen KB. The writes and the two `OPTIMIZE` runs
-([`pipelines/spark/storage_layout.py` L79-L90](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/storage_layout.py#L79-L90)):
+([`pipelines/spark/storage_layout.py` L79-L90](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/storage_layout.py#L79-L90)):
 
 ```python
     by_city, by_month = f"{LAB}/fact_by_city", f"{LAB}/fact_by_month"
@@ -84,7 +95,7 @@ city names = 12,800 files, 200 × 34 months = 6,800, most a few dozen KB. The wr
 
 ### Queries on each layout
 
-The queries ([`pipelines/spark/storage_layout.py` L72-L77](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/storage_layout.py#L72-L77)):
+The queries ([`pipelines/spark/storage_layout.py` L72-L77](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/storage_layout.py#L72-L77)):
 all payments of the busiest card (fraud investigation), spend per unit in 2026-06 (reporting), spend in raw city "Da
 Nang". Bold marks the fastest layout per query.
 
@@ -108,11 +119,11 @@ Nang". Bold marks the fastest layout per query.
 - `OPTIMIZE` aims at 1 GB files, one per month at 1 GB of data: a first run with the default gave 34 files, card
   lookup 0.60 s, and Z-order skipped nothing (34 files read either way). The job sets
   `spark.databricks.delta.optimize.maxFileSize` to 4 MB so a month has several files, as at 100 GB (about 3 GB per
-  month) ([`pipelines/spark/storage_layout.py` L68-L70](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/storage_layout.py#L68-L70)).
+  month) ([`pipelines/spark/storage_layout.py` L68-L70](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/storage_layout.py#L68-L70)).
 
 So the gold tables are partitioned by month (`fact_transaction` by `txn_month`,
-[`pipelines/dbt/models/gold/fact_transaction.sql` L4-L9](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/dbt/models/gold/fact_transaction.sql#L4-L9);
-`label_transaction` by `event_month`, [`pipelines/spark/build_labels.py` L69](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/build_labels.py#L69)).
+[`pipelines/dbt/models/gold/fact_transaction.sql` L4-L9](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/dbt/models/gold/fact_transaction.sql#L4-L9);
+`label_transaction` by `event_month`, [`pipelines/spark/build_labels.py` L69](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/build_labels.py#L69)).
 
 ### Evidence from the run of 2026-10-17
 
@@ -132,10 +143,10 @@ After `ZORDER BY (card_id)` (query 594, 0.7 s) it reads 34 files, 127.9 MiB and 
 
 ## Serving database (Postgres)
 
-[`pipelines/spark/load_serving.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/load_serving.py)
+[`pipelines/spark/load_serving.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/load_serving.py)
 copies the last 180 days of `fact_transaction` with the merchant name into one flat table `mart.obt_card_txn`
-(1,392,065 rows, 209 MB), read without joins, in `txn_ts` order like a daily append ([`pipelines/spark/load_serving.py` L24-L28](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/pipelines/spark/load_serving.py#L24-L28)).
-[`infra/sql/serving_indexes.sql`](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/sql/serving_indexes.sql)
+(1,392,065 rows, 209 MB), read without joins, in `txn_ts` order like a daily append ([`pipelines/spark/load_serving.py` L24-L28](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/load_serving.py#L24-L28)).
+[`infra/sql/serving_indexes.sql`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/sql/serving_indexes.sql)
 measures both query patterns before and after the indexes.
 
 | Query pattern | Index | Before | After |
@@ -144,9 +155,9 @@ measures both query patterns before and after the indexes.
 | Spend per unit over the last 7 days | BRIN `(txn_ts)`, 24 kB | Parallel Seq Scan, 26,778 buffers, 68.6 ms | Bitmap Heap Scan on 1,162 blocks, 17.0 ms |
 
 Numbers are the warm-cache second run of each `EXPLAIN (ANALYZE, BUFFERS)`
-([`infra/sql/serving_indexes.sql` L17-L26](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/sql/serving_indexes.sql#L17-L26)
+([`infra/sql/serving_indexes.sql` L17-L26](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/sql/serving_indexes.sql#L17-L26)
 for "before"). The script creates the two indexes plus a plain B-tree on `txn_ts`, only to compare sizes
-([`infra/sql/serving_indexes.sql` L28-L34](https://github.com/cvinhnguyen/card-fraud-platform/blob/54d21eddbf6e602ae13fed46a1a9e0ef265d23cd/infra/sql/serving_indexes.sql#L28-L34)):
+([`infra/sql/serving_indexes.sql` L28-L34](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/sql/serving_indexes.sql#L28-L34)):
 
 ```sql
 CREATE INDEX ix_obt_card_ts ON mart.obt_card_txn (card_id, txn_ts DESC);

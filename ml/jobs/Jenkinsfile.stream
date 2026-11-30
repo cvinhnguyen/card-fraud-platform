@@ -1,8 +1,12 @@
-// CI/CD of the stream feature jobs (push-online -> Redis, push-offline -> Delta): unit tests in the ml image's test
-// stage -> build + push ghcr.io/cvinhnguyen/fraud-ml-train:<commit> -> recreate both compose services on that tag ->
-// smoke test one message end to end. Runs when the jobs, the ML library, the Feast repo or the image changed (Jenkins
-// polls main), or by hand. The running containers show the release: their image is the commit's tag. If the smoke
-// test fails after the deploy, post recreates both services on the image they ran before.
+// CI/CD of the stream feature jobs: push-online writes to Redis, push-offline to Delta. Stages:
+//   1. unit tests in the ml image's test stage
+//   2. build and push ghcr.io/cvinhnguyen/fraud-ml-train:<commit>, then delete the local copy
+//   3. recreate both compose services on that tag, downloaded from GHCR (--pull always)
+//   4. smoke test: one message end to end (ml/tools/stream_smoke.py)
+//   5. move :latest in GHCR, the compose default of the push jobs and the notebook, to the release
+// Runs when the jobs, the ML library, the Feast repo, the image or the smoke test changed (Jenkins polls main), or
+// by hand. The running containers show the release: their image is the commit's tag. If the smoke test fails after
+// the deploy, post recreates both services on the image they ran before.
 pipeline {
   agent any
   options {
@@ -21,6 +25,7 @@ pipeline {
         beforeAgent true
         anyOf {
           changeset 'ml/jobs/**'; changeset 'ml/fraud_ml/**'; changeset 'ml/feature_repo/**'; changeset 'ml/Dockerfile*'
+          changeset 'ml/tools/stream_smoke.py'
           triggeredBy 'UserIdCause'
         }
       }
@@ -42,6 +47,9 @@ pipeline {
             withCredentials([usernamePassword(credentialsId: 'ghcr', usernameVariable: 'GHCR_USER', passwordVariable: 'GHCR_PW')]) {
               sh 'echo "$GHCR_PW" | docker login ghcr.io -u "$GHCR_USER" --password-stdin'
               sh '''docker build -f ml/Dockerfile --label org.opencontainers.image.revision=$(git rev-parse HEAD) -t $IMAGE:$TAG . && docker push $IMAGE:$TAG'''
+              // the deploy downloads the release from GHCR, so no local copy of it is kept (Docker keeps one that a
+              // container runs: a rerun of the live commit)
+              sh 'docker image rm $IMAGE:$TAG >/dev/null 2>&1 || true'
             }
           }
         }
@@ -56,7 +64,7 @@ pipeline {
               sh '$COMPOSE --profile core up -d --no-deps --wait kafka'
               script { env.DEPLOYED = 'true' }   // from here on a failure puts the previous image back (post)
               sh "docker inspect push-online --format '{{.Config.Image}}' > prev-image.txt 2>/dev/null || : > prev-image.txt"
-              sh 'PUSH_JOBS_IMAGE=$IMAGE:$TAG $COMPOSE --profile ml up -d --no-deps --force-recreate push-online push-offline'
+              sh 'PUSH_JOBS_IMAGE=$IMAGE:$TAG $COMPOSE --profile ml up -d --no-deps --pull always --force-recreate push-online push-offline'
               sh 'sleep 5; docker ps --filter name=push- --format "{{.Names}} {{.Image}} {{.Status}}"'
             }
           }
@@ -72,13 +80,16 @@ pipeline {
             }
           }
         }
+        stage('Latest in GHCR') {
+          // :latest is the compose default image. It moves to this release only after a green smoke test, so a
+          // `docker compose up` by hand keeps the release (docker ps then shows :latest; the commit is the image
+          // label org.opencontainers.image.revision)
+          steps { sh 'docker tag $IMAGE:$TAG $IMAGE:latest && docker push $IMAGE:latest' }
+        }
       }
     }
   }
   post {
-    // the compose file's default image becomes the release too, so a `docker compose up` by hand keeps it
-    // (docker ps then shows :latest; the commit is the image label org.opencontainers.image.revision)
-    success { sh '[ -n "${TAG:-}" ] && docker image inspect $IMAGE:$TAG >/dev/null 2>&1 && docker tag $IMAGE:$TAG fraud/ml-train:latest || true' }
     always { sh 'docker image rm fraud/ml-train:test-$TAG >/dev/null 2>&1 || true; docker logout ghcr.io >/dev/null 2>&1 || true' }
     unsuccessful {   // failed or aborted: an abort after the deploy rolls back too
       sh 'docker logs --tail 30 push-online 2>&1 || true; docker logs --tail 30 push-offline 2>&1 || true'
