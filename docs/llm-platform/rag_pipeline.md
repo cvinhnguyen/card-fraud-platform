@@ -9,7 +9,7 @@ each into a 1024-number vector of its meaning, and stores both in a Feast featur
 | | |
 |---|---|
 | Code | [`pipelines/airflow/dags/rag_ingest.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/airflow/dags/rag_ingest.py), [`ml/jobs/rag_ingest.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/jobs/rag_ingest.py), [`ml/feature_repo_kb/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/edbe2a6/ml/feature_repo_kb) |
-| Runs on | compose profile `orch` (Airflow); each task is a container of the ml image `ghcr.io/cvinhnguyen/fraud-ml-train:<commit>`, started through `docker-proxy`; the embedding server (Qwen3-Embedding-0.6B on llama.cpp) on the host |
+| Runs on | compose profile `orch` (Airflow); each task is a container of the ml image `ghcr.io/cvinhnguyen/fraud-ml-train:rag-<commit>`, started through `docker-proxy`; the embedding server (Qwen3-Embedding-0.6B on llama.cpp) on the host |
 | Reads | `s3://bank-documents/*.md` (5 markdown files: terms and conditions, fee schedule, dispute policy, authentication rules, FAQ) |
 | Writes | Feast project `card_support_kb`: offline history `s3://lakehouse/kb/policy_chunks.parquet`, online store pgvector (`vector-db`); validation reports `s3://lakehouse/_validation/rag_ingest/ds=<date>/results.json`; assertions and lineage in DataHub |
 | Related | [cicd.md](../operations/cicd.md#rag-data-pipeline), [agents.md](agents.md), [airflow.md](../data-platform/airflow.md), [datahub.md](../data-platform/datahub.md) |

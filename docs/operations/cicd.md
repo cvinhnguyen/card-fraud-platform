@@ -92,11 +92,11 @@ What each pipeline checks, ships and deploys, and what its failure handler does:
 
 | Jenkins job | Before deploy | Ships and deploys | After deploy | A bad release |
 |---|---|---|---|---|
-| `rag-pipeline` | unit tests, DAG check | `ghcr.io/cvinhnguyen/fraud-ml-train:<commit>`, released to Airflow (Variable `rag_image`), then the DAG `rag_ingest` runs; each step pulls the release from GHCR | reads the run's validation results | `rag_image` goes back to the image released before. The DAG's checks run after its write step, so bad chunks stay in the store until the next run, on the old image, writes them again |
+| `rag-pipeline` | unit tests, DAG check | `ghcr.io/cvinhnguyen/fraud-ml-train:rag-<commit>`, released to Airflow (Variable `rag_image`), then the DAG `rag_ingest` runs; each step pulls the release from GHCR | reads the run's validation results | `rag_image` goes back to the image released before. The DAG's checks run after its write step, so bad chunks stay in the store until the next run, on the old image, writes them again |
 | `card-support-mcp` | unit tests with a 90% coverage gate, mutation test, cosign signature | image of the three MCP servers; one `helm upgrade --atomic` per server (one Helm release each) in `card-support` | smoke test of each server | `--atomic` rolls back a server that never gets Ready, and the pipeline stops before the next one. After a later failure (rollout wait, smoke test), `helm rollback` runs on every server already upgraded, tries all of them even when one fails, and names the failed ones |
 | `card-support-data-agents` | prompts from Langfuse, chart validation with `helm upgrade --dry-run=server` | card-data-agent and risk-agent: `helm upgrade --atomic` of one Helm release in `kagent`, then `agents/wait_ready.sh` waits until each Agent is Ready on its current generation | A2A smoke test through the gateway, then the eval gate (Langfuse experiment) | `--atomic` rolls back a release that does not get Ready; a failed readiness wait, smoke test or eval gate leads to `helm rollback` ([novel_eval_gate.md](../llm-platform/novel_eval_gate.md)) |
 | `card-support-coordinator` | as the data agents | coordinator, Helm release in `kagent`, then `agents/wait_ready.sh` | A2A smoke test through the gateway | as the data agents, without the eval gate |
-| `stream-feature-jobs` | unit tests | `ghcr.io/cvinhnguyen/fraud-ml-train:<commit>`; compose pulls it from GHCR (`--pull always`) and recreates the services `push-online` and `push-offline` (Kafka to Redis and Delta) | one marked message must reach Redis and Delta | both containers go back to their previous image; their last log lines are printed |
+| `stream-feature-jobs` | unit tests | `ghcr.io/cvinhnguyen/fraud-ml-train:push-<commit>`; compose pulls it from GHCR (`--pull always`) and recreates the services `push-online` and `push-offline` (Kafka to Redis and Delta) | one marked message must reach Redis and Delta | both containers go back to their previous image; their last log lines are printed |
 | `fraud-predictor` | the MLflow aliases compared with what runs (a missing alias counts as none), the model fetched from MLflow, a pytest release check in the image (it loads, scores and reports the right version), cosign signature | `ghcr.io/cvinhnguyen/fraud-predictor:v<model version>-<commit>`; `kubectl apply` of the InferenceServices `card-fraud` and `card-fraud-challenger` with the annotation `fraud.platform/model-version`; the A/B split after a person approves | rollout and Ready wait, then a predict call must answer with the released version. A new production model becomes the Drift API's reference. The A/B steps change the split only on a running `scoring-api` | each InferenceService gets back the image and version it ran before, read from the live object before the deploy ([serving.md](../ml-platform/serving.md#model-release-pipeline)) |
 | `fraud-scoring-api` | unit tests with a 90% coverage gate, mutation test | `ghcr.io/cvinhnguyen/fraud-scoring-api:<commit>`; compose pulls it from GHCR (`--pull always`) and recreates the service `scoring-api`, keeping its `AB_PERCENT` | `/readyz`, then one `POST /v1/score` must be scored by the model | the container goes back to its previous image |
 | `fraud-drift-api` | as the Scoring API | `ghcr.io/cvinhnguyen/fraud-drift-api:<commit>`; compose pulls it from GHCR (`--pull always`) and recreates `drift-api` with the host path of its reference profile read from the running container | `/readyz`, then `/v1/drift` must report a model version | the container goes back to its previous image |
@@ -108,13 +108,17 @@ What each pipeline checks, ships and deploys, and what its failure handler does:
 
 | Unit | Where the version is |
 |---|---|
-| images | the tag is the commit (`v<model version>-<commit>` for the model server), and the label `org.opencontainers.image.revision` |
+| images | the tag is the commit (`v<model version>-<commit>` for the model server, `push-<commit>` and `rag-<commit>` for the ml image of the push jobs and RAG), and the label `org.opencontainers.image.revision` |
 | InferenceServices | the annotation `fraud.platform/model-version` |
 | Agents | the annotation `card-support/prompt`, with the Langfuse prompt and its version |
 | batch pipelines | the Airflow Variable `batch_release` and the tag `release:<commit>` on every DAG |
 | training pipeline | the Airflow Variable `train_release` |
 | RAG pipeline | the Airflow Variable `rag_image` |
 | Flink jobs | the commit is in the job's name |
+
+Three pipelines build the ml image `fraud-ml-train`, each its own build of the commit. Each pushes it under its own
+tag (`<commit>` training, `push-<commit>` the push jobs, `rag-<commit>` RAG), so a tag never names a build that
+its pipeline did not test.
 
 No compose service runs a local build. Each pipeline deletes its build after the push, and compose downloads the
 release from GHCR (`--pull always`). A green release of `scoring-api`, `drift-api` or the push jobs ends by moving
@@ -193,7 +197,7 @@ Jenkins keeps the host's Docker socket to build images. Airflow only runs the RA
 ([`infra/docker-compose.yaml`
 L473-L491](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/docker-compose.yaml#L473-L491)),
 which allows the container and image API calls and denies exec, build, volumes and the rest. The DAG accepts as
-`rag_image` only a release in GHCR (`ghcr.io/cvinhnguyen/fraud-ml-train:<commit>`, or `:latest` before the first RAG
+`rag_image` only a release in GHCR (`ghcr.io/cvinhnguyen/fraud-ml-train:rag-<commit>`, or `:latest` before the first RAG
 release), and each step downloads it again on every run (`force_pull`)
 ([`pipelines/airflow/dags/rag_ingest.py`
 L43-L48](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/airflow/dags/rag_ingest.py#L43-L48)).
@@ -209,7 +213,7 @@ release is one Variable update ([rag_pipeline.md](../llm-platform/rag_pipeline.m
 |---|---|
 | Unit tests | builds the `test` stage of [`ml/Dockerfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/Dockerfile) and runs [`ml/jobs/tests/test_rag_ingest.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/jobs/tests/test_rag_ingest.py) |
 | DAG check | imports [`pipelines/airflow/dags/rag_ingest.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/airflow/dags/rag_ingest.py) in the Airflow image and asserts its 5 tasks |
-| Build + push image | `ghcr.io/cvinhnguyen/fraud-ml-train:<commit>` |
+| Build + push image | `ghcr.io/cvinhnguyen/fraud-ml-train:rag-<commit>` |
 | Release + run | Airflow REST API: sets Variable `rag_image` to the new tag, unpauses the DAG, triggers a run, waits for `success` or `failed` ([`pipelines/rag/Jenkinsfile` L62-L96](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/rag/Jenkinsfile#L62-L96)) |
 | Validation results | prints the checks the `validate_rag.run_checks` task logged |
 
@@ -437,7 +441,7 @@ ships the two push jobs that write the streaming features to the feature store, 
 | Stage | What it does |
 |---|---|
 | Unit tests | the `test` stage of [`ml/Dockerfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/Dockerfile): the push jobs, the RAG steps and the model registry ([`ml/jobs/tests/test_registry.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/jobs/tests/test_registry.py): every trained model is registered, only one that passed gets an alias) |
-| Build + push image | `ghcr.io/cvinhnguyen/fraud-ml-train:<commit>`; the local copy is deleted, so the deploy downloads it |
+| Build + push image | `ghcr.io/cvinhnguyen/fraud-ml-train:push-<commit>`; the local copy is deleted, so the deploy downloads it |
 | Deploy | starts Kafka if it is down, keeps the image the containers run, recreates `push-online` and `push-offline` on the new tag (`PUSH_JOBS_IMAGE`), pulled from GHCR; a failed smoke test puts the kept image back |
 | Smoke test | [`ml/tools/stream_smoke.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/tools/stream_smoke.py) sends one marked authorization summary (`ci_smoke_<random>`, never a real card) to Kafka; it must reach the online store and the offline table within 180 s ([`ml/jobs/Jenkinsfile.stream` L72-L82](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/jobs/Jenkinsfile.stream#L72-L82)) |
 

@@ -1,5 +1,5 @@
 // CI/CD of the RAG data pipeline (Airflow DAG rag_ingest). Stages: unit tests of the steps, the DAG imports in the
-// Airflow image, build and push the ml image the steps run in (ghcr.io/cvinhnguyen/fraud-ml-train:<commit>), release
+// Airflow image, build and push the steps' ml image (ghcr.io/cvinhnguyen/fraud-ml-train:rag-<commit>), release
 // it (Airflow Variable rag_image; each step pulls it from GHCR), then run the DAG, whose checks (row count, unique ids,
 // text, embedding size, all documents, online = offline) must pass. Runs when the steps, the DAG, the documents or the
 // image changed (Jenkins polls main), or by hand. Needs Airflow up (profile orch). Jenkins only holds the Airflow admin
@@ -31,7 +31,8 @@ pipeline {
       stages {
         stage('Version') {
           steps {
-            script { env.TAG = sh(script: 'git rev-parse --short=7 HEAD', returnStdout: true).trim() }
+            // rag-: the training pipeline and the push jobs push their own builds of this commit to the same package
+            script { env.TAG = 'rag-' + sh(script: 'git rev-parse --short=7 HEAD', returnStdout: true).trim() }
             echo "image ${IMAGE}:${TAG}"
           }
         }
