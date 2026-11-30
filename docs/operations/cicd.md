@@ -13,7 +13,7 @@ before, so a green build means the new version answers.
 
 | | |
 |---|---|
-| Code | [`infra/jenkins/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/jenkins), the Jenkinsfiles in [Pipelines](#pipelines) |
+| Code | [`infra/jenkins/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/edbe2a6/infra/jenkins), the Jenkinsfiles in [Pipelines](#pipelines) |
 | Runs on | compose service `jenkins` (profile `cicd`, UI on `127.0.0.1:8095`); deploys into kind namespaces `card-support`, `kagent`, `agentgateway-system` and `serving`, and to compose, Airflow, Kubeflow and Flink |
 | Reads | GitHub `main` (polled every 5 minutes), production prompts in Langfuse, the model aliases in MLflow |
 | Writes | our images in GHCR (GitHub Container Registry, `ghcr.io/cvinhnguyen`) with their cosign signatures, Helm releases in `card-support` and `kagent`, the InferenceServices in `serving`, the compose services `scoring-api`, `drift-api`, `push-online` and `push-offline`, the Airflow Variables `batch_release`, `train_release` and `rag_image`, the Kubeflow pipeline versions, the live Flink jobs |
@@ -76,11 +76,11 @@ Before the first push, once:
 
 | Jenkins job | Jenkinsfile | Runs when | Rubric |
 |---|---|---|---|
-| `rag-pipeline` | [`pipelines/rag/Jenkinsfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/rag/Jenkinsfile) | RAG steps, DAG, documents or ml image changed | C33 |
-| `card-support-mcp` | [`services/card_support_mcp/Jenkinsfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/services/card_support_mcp/Jenkinsfile) | `services/card_support_mcp/**` changed | B34 |
-| `card-support-data-agents` | [`agents/Jenkinsfile.data-agents`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/agents/Jenkinsfile.data-agents) | `agents/**` changed, after the MCP pipeline, or a new production prompt in Langfuse | C34 |
-| `card-support-coordinator` | [`agents/Jenkinsfile.coordinator`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/agents/Jenkinsfile.coordinator) | `agents/**` changed, after the data agents, or a new production prompt | C35 |
-| `stream-feature-jobs` | [`ml/jobs/Jenkinsfile.stream`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/ml/jobs/Jenkinsfile.stream) | push jobs, ML library, Feast repo or ml image changed | B36 |
+| `rag-pipeline` | [`pipelines/rag/Jenkinsfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/rag/Jenkinsfile) | RAG steps, DAG, documents or ml image changed | C33 |
+| `card-support-mcp` | [`services/card_support_mcp/Jenkinsfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/services/card_support_mcp/Jenkinsfile) | `services/card_support_mcp/**` changed | B34 |
+| `card-support-data-agents` | [`agents/Jenkinsfile.data-agents`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/Jenkinsfile.data-agents) | `agents/**` changed, after the MCP pipeline, or a new production prompt in Langfuse | C34 |
+| `card-support-coordinator` | [`agents/Jenkinsfile.coordinator`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/Jenkinsfile.coordinator) | `agents/**` changed, after the data agents, or a new production prompt | C35 |
+| `stream-feature-jobs` | [`ml/jobs/Jenkinsfile.stream`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/jobs/Jenkinsfile.stream) | push jobs, ML library, Feast repo or ml image changed | B36 |
 | `fraud-predictor` | `services/predictor/Jenkinsfile` | an MLflow alias (`production`, `challenger`) moved (checked every 15 min), `services/predictor/**` or the KServe manifests changed | |
 | `fraud-scoring-api` | `services/scoring_api/Jenkinsfile` | `services/scoring_api/**` changed | |
 | `fraud-drift-api` | `services/drift_api/Jenkinsfile` | `services/drift_api/**` changed | |
@@ -134,18 +134,18 @@ docker exec flink-jobmanager flink list    # the live Flink jobs: <job> <commit>
 
 Jenkins 2.580.1 runs in compose (profile `cicd`, UI on `127.0.0.1:8095`, login required;
 [`infra/docker-compose.yaml`
-L788-L809](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/docker-compose.yaml#L788-L809)).
+L789-L810](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/docker-compose.yaml#L789-L810)).
 Its image
-([`infra/jenkins/Dockerfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/jenkins/Dockerfile))
+([`infra/jenkins/Dockerfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/jenkins/Dockerfile))
 adds the Docker CLI with buildx and compose, kubectl v1.37.0, Helm v3.22.1, cosign v2.6.5, jq and the plugins in
-[`infra/jenkins/plugins.txt`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/jenkins/plugins.txt).
-[`infra/jenkins/casc.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/jenkins/casc.yaml)
+[`infra/jenkins/plugins.txt`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/jenkins/plugins.txt).
+[`infra/jenkins/casc.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/jenkins/casc.yaml)
 (Jenkins Configuration as Code, JCasC) creates the admin user, the credentials and the jobs. The jobs poll because no
 webhook reaches this machine; one executor runs one pipeline at a time, since two image builds do not fit in RAM.
 
 Every Jenkinsfile wraps its stages in a `when { changeset ... }` on its own paths (the RAG pipeline's:
 [`pipelines/rag/Jenkinsfile`
-L22-L29](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/rag/Jenkinsfile#L22-L29));
+L23-L30](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/rag/Jenkinsfile#L23-L30));
 polls with nothing to build show only "Checkout SCM" in the stage views.
 
 ### Credentials
@@ -153,7 +153,7 @@ polls with nothing to build show only "Checkout SCM" in the stage views.
 Secrets start in the gitignored `infra/.env` (or `infra/.secrets/` for files), reach the container as Docker secrets
 under `/run/secrets/`, and JCasC turns each into a Jenkins credential
 ([`infra/jenkins/casc.yaml`
-L13-L30](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/jenkins/casc.yaml#L13-L30)).
+L13-L30](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/jenkins/casc.yaml#L13-L30)).
 A Jenkinsfile names the credential id in `withCredentials`; Jenkins masks the value in the log. API keys and
 passwords reach curl on stdin (`curl -K -`) and containers through the environment (`docker run -e NAME`), never the
 process list.
@@ -178,9 +178,9 @@ username/password credentials):
 ### Access to the cluster and Docker
 
 Jenkins deploys with its own ServiceAccount
-([`infra/jenkins/rbac.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/jenkins/rbac.yaml)),
+([`infra/jenkins/rbac.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/jenkins/rbac.yaml)),
 whose kubeconfig
-[`infra/jenkins/setup.sh`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/jenkins/setup.sh)
+[`infra/jenkins/setup.sh`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/jenkins/setup.sh)
 writes to `infra/.secrets/jenkins-kubeconfig`. Its role is bound only in `card-support`, `kagent` and
 `agentgateway-system`, where the MCP and agents charts write. It allows Secrets there because Helm keeps its release
 records in them. In `serving` a narrower Role allows InferenceServices, Broker and Trigger. Of the Secrets in
@@ -191,26 +191,26 @@ Jenkinsfile can run ([Limits](#limits)).
 Jenkins keeps the host's Docker socket to build images. Airflow only runs the RAG image, so it reaches Docker through
 `docker-proxy` on an internal network
 ([`infra/docker-compose.yaml`
-L473-L491](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/docker-compose.yaml#L473-L491)),
+L473-L491](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/docker-compose.yaml#L473-L491)),
 which allows the container and image API calls and denies exec, build, volumes and the rest. The DAG accepts as
 `rag_image` only a release in GHCR (`ghcr.io/cvinhnguyen/fraud-ml-train:<commit>`, or `:latest` before the first RAG
 release), and each step downloads it again on every run (`force_pull`)
 ([`pipelines/airflow/dags/rag_ingest.py`
-L41-L46](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/rag_ingest.py#L41-L46)).
+L43-L48](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/airflow/dags/rag_ingest.py#L43-L48)).
 
 ## RAG data pipeline
 
-[`pipelines/rag/Jenkinsfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/rag/Jenkinsfile)
+[`pipelines/rag/Jenkinsfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/rag/Jenkinsfile)
 tests the steps of the DAG `rag_ingest` (chunk the bank documents, embed, write to the Feast knowledge base,
 validate). Each step runs as a container of the image in the Variable `rag_image`, pulled from GHCR on every run, so a
 release is one Variable update ([rag_pipeline.md](../llm-platform/rag_pipeline.md)).
 
 | Stage | What it does |
 |---|---|
-| Unit tests | builds the `test` stage of [`ml/Dockerfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/ml/Dockerfile) and runs [`ml/jobs/tests/test_rag_ingest.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/ml/jobs/tests/test_rag_ingest.py) |
-| DAG check | imports [`pipelines/airflow/dags/rag_ingest.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/rag_ingest.py) in the Airflow image and asserts its 5 tasks |
+| Unit tests | builds the `test` stage of [`ml/Dockerfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/Dockerfile) and runs [`ml/jobs/tests/test_rag_ingest.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/jobs/tests/test_rag_ingest.py) |
+| DAG check | imports [`pipelines/airflow/dags/rag_ingest.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/airflow/dags/rag_ingest.py) in the Airflow image and asserts its 5 tasks |
 | Build + push image | `ghcr.io/cvinhnguyen/fraud-ml-train:<commit>` |
-| Release + run | Airflow REST API: sets Variable `rag_image` to the new tag, unpauses the DAG, triggers a run, waits for `success` or `failed` ([`pipelines/rag/Jenkinsfile` L58-L92](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/rag/Jenkinsfile#L58-L92)) |
+| Release + run | Airflow REST API: sets Variable `rag_image` to the new tag, unpauses the DAG, triggers a run, waits for `success` or `failed` ([`pipelines/rag/Jenkinsfile` L62-L96](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/rag/Jenkinsfile#L62-L96)) |
 | Validation results | prints the checks the `validate_rag.run_checks` task logged |
 
 Build #2 ran on 2026-10-20, started by hand because the pipeline needs the Airflow profile up:
@@ -237,7 +237,7 @@ ok   expect_online_store_to_match_offline         observed=57/57 chunks identica
 
 ## MCP servers
 
-[`services/card_support_mcp/Jenkinsfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/services/card_support_mcp/Jenkinsfile)
+[`services/card_support_mcp/Jenkinsfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/services/card_support_mcp/Jenkinsfile)
 ships the three MCP servers the data agents use (card-data, fraud-score, policy-rag,
 [agents.md](../llm-platform/agents.md#the-three-mcp-servers)): one image, tested and signed once, deployed as one Helm
 release per server.
@@ -255,10 +255,10 @@ release per server.
 
 The coverage threshold sits in
 [`services/card_support_mcp/pytest.ini`
-L4](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/services/card_support_mcp/pytest.ini#L4),
+L4](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/services/card_support_mcp/pytest.ini#L4),
 so the test container itself exits non-zero; the stage computes the mutation score from mutmut's results
 ([`services/card_support_mcp/Jenkinsfile`
-L32-L50](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/services/card_support_mcp/Jenkinsfile#L32-L50)):
+L32-L50](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/services/card_support_mcp/Jenkinsfile#L32-L50)):
 
 ```groovy
 stage('Unit tests + coverage gate') {
@@ -299,18 +299,18 @@ The builds of 2026-11-21 are in [CI test run of 2026-11-21](#ci-test-run-of-2026
 ## Agents
 
 The agents' system prompts live in Langfuse (prompt `card-support/<agent>`, label `production`).
-[`agents/fetch_prompts.sh`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/agents/fetch_prompts.sh)
+[`agents/fetch_prompts.sh`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/fetch_prompts.sh)
 pulls each into `agents/chart/prompts/<agent>.md` and returns Helm flags with the prompt versions, which the chart
 writes into an annotation on each Agent. Every 15 minutes both agent pipelines compare the deployed versions with
 production ([`agents/Jenkinsfile.data-agents`
-L23-L38](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/agents/Jenkinsfile.data-agents#L23-L38)),
+L23-L38](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/Jenkinsfile.data-agents#L23-L38)),
 so promoting a prompt in Langfuse redeploys the agent without a commit; with nothing new, the run stops there. For a
 tool change, each pipeline in the chain starts the next when it succeeds (the data agents only when they deployed
 something).
 
 ### Data agents
 
-[`agents/Jenkinsfile.data-agents`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/agents/Jenkinsfile.data-agents)
+[`agents/Jenkinsfile.data-agents`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/Jenkinsfile.data-agents)
 deploys card-data-agent and risk-agent (Helm release `card-support-data-agents`).
 
 | Stage | What it does |
@@ -324,7 +324,7 @@ deploys card-data-agent and risk-agent (Helm release `card-support-data-agents`)
 
 The eval gate stage and the failure handler
 ([`agents/Jenkinsfile.data-agents`
-L92-L132](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/agents/Jenkinsfile.data-agents#L92-L132)):
+L92-L132](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/Jenkinsfile.data-agents#L92-L132)):
 
 ```groovy
   stage('Eval gate (Langfuse experiment)') {
@@ -398,11 +398,11 @@ twice.
 
 ### Coordinator
 
-[`agents/Jenkinsfile.coordinator`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/agents/Jenkinsfile.coordinator)
+[`agents/Jenkinsfile.coordinator`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/Jenkinsfile.coordinator)
 deploys the coordinator (Helm release `card-support-coordinator`) with the same first four stages ("Prompt from
 Langfuse" fetches one prompt). Its smoke test, "Smoke test (A2A client through the gateway)", calls it as a client
 does: the public A2A route `/a2a/coordinator` with the support-app key and a question needing card data and policy ([`agents/Jenkinsfile.coordinator`
-L64-L84](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/agents/Jenkinsfile.coordinator#L64-L84)). The answer must complete and state the fee from the policy: its citation `fee_schedule` / "fee schedule"
+L64-L84](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/Jenkinsfile.coordinator#L64-L84)). The answer must complete and state the fee from the policy: its citation `fee_schedule` / "fee schedule"
 or the 2.5% fact.
 
 Build #24 (commit under `agents/`): `coordinator: completed | The card made 3 payments in the last 30 days. The
@@ -414,7 +414,7 @@ On 2026-10-24 builds #29 and #30 failed with correct answers: one wrote "(fee sc
 without a source, and the check wanted the exact text `fee_schedule`. The check now accepts either spelling or the fee
 itself
 ([`agents/Jenkinsfile.coordinator`
-L78-L80](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/agents/Jenkinsfile.coordinator#L78-L80)):
+L78-L80](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/Jenkinsfile.coordinator#L78-L80)):
 
 ```sh
             printf '%s' "$out" | jq -e '.result.status.state == "completed"' >/dev/null
@@ -430,16 +430,16 @@ the commit and started coordinator #40, which passed with `(fee_schedule#2)`.
 
 ## Stream feature jobs
 
-[`ml/jobs/Jenkinsfile.stream`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/ml/jobs/Jenkinsfile.stream)
+[`ml/jobs/Jenkinsfile.stream`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/jobs/Jenkinsfile.stream)
 ships the two push jobs that write the streaming features to the feature store, compose services on the ml image:
 `push-online` (Kafka to Redis) and `push-offline` (Kafka to the Delta table behind the push source).
 
 | Stage | What it does |
 |---|---|
-| Unit tests | the `test` stage of [`ml/Dockerfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/ml/Dockerfile): the push jobs, the RAG steps and the model registry ([`ml/jobs/tests/test_registry.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/ml/jobs/tests/test_registry.py): every trained model is registered, only one that passed gets an alias) |
+| Unit tests | the `test` stage of [`ml/Dockerfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/Dockerfile): the push jobs, the RAG steps and the model registry ([`ml/jobs/tests/test_registry.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/jobs/tests/test_registry.py): every trained model is registered, only one that passed gets an alias) |
 | Build + push image | `ghcr.io/cvinhnguyen/fraud-ml-train:<commit>`; the local copy is deleted, so the deploy downloads it |
 | Deploy | starts Kafka if it is down, keeps the image the containers run, recreates `push-online` and `push-offline` on the new tag (`PUSH_JOBS_IMAGE`), pulled from GHCR; a failed smoke test puts the kept image back |
-| Smoke test | [`ml/tools/stream_smoke.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/ml/tools/stream_smoke.py) sends one marked authorization summary (`ci_smoke_<random>`, never a real card) to Kafka; it must reach the online store and the offline table within 180 s ([`ml/jobs/Jenkinsfile.stream` L68-L78](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/ml/jobs/Jenkinsfile.stream#L68-L78)) |
+| Smoke test | [`ml/tools/stream_smoke.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/tools/stream_smoke.py) sends one marked authorization summary (`ci_smoke_<random>`, never a real card) to Kafka; it must reach the online store and the offline table within 180 s ([`ml/jobs/Jenkinsfile.stream` L72-L82](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/jobs/Jenkinsfile.stream#L72-L82)) |
 
 Build #2 (by hand): 15 tests passed, both containers recreated, and the smoke message arrived:
 `ci_smoke_fabe0b34: online 12.4 s, offline 8.4 s (s3://lakehouse/gold/feat_card_auth_rt)`.
@@ -502,7 +502,7 @@ The silver restore (`9811592`) was tested by hand: `silver.stg_customers` restor
   redeploy and eval gate after a tool change were skipped. Commit `b5bd125` added `triggeredBy 'BuildUpstreamCause'`
   to both agent Jenkinsfiles
   ([`agents/Jenkinsfile.data-agents`
-  L39-L44](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/agents/Jenkinsfile.data-agents#L39-L44)).
+  L39-L44](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/Jenkinsfile.data-agents#L39-L44)).
   The next chain ran end to end: MCP #11, data agents #29 ("Started by upstream project card-support-mcp build
   number 11"), coordinator #26, which had no change of its own (#25 had built that commit) and deployed only because
   #29 started it.

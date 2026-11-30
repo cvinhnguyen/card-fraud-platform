@@ -8,7 +8,7 @@ approve, step_up (a one-time password, OTP, or a biometric check) or decline.
 
 | | |
 |---|---|
-| Code | [`services/scoring_api/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/services/scoring_api), [`services/predictor/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/services/predictor), [`infra/k8s/kserve-card-fraud.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/k8s/kserve-card-fraud.yaml), `infra/k8s/kserve-card-fraud-challenger.yaml`, `services/predictor/Jenkinsfile` (model release), `ml/tools/ab_report.py` |
+| Code | [`services/scoring_api/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/edbe2a6/services/scoring_api), [`services/predictor/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/edbe2a6/services/predictor), [`infra/k8s/kserve-card-fraud.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/kserve-card-fraud.yaml), `infra/k8s/kserve-card-fraud-challenger.yaml`, `services/predictor/Jenkinsfile` (model release), `ml/tools/ab_report.py` |
 | Runs on | KServe: `card-fraud`, and `card-fraud-challenger` during an A/B test, in namespace `serving` of kind (Kubernetes in Docker); Scoring API: compose service `scoring-api` (profile `ml`, port 8000) |
 | Reads | Feast feature service `fraud_model_v1` (Redis online store); the model images built from the MLflow aliases `production` and `challenger` |
 | Writes | Scoring API: Kafka `fraud_predictions` (every request, response, feature vector, A/B arm and latency); KServe payload logger: every model request and response of `card-fraud` as CloudEvents to the Knative Broker `serving/default` |
@@ -79,20 +79,20 @@ kubectl -n serving get isvc -o custom-columns='NAME:.metadata.name,MODEL:.metada
 
 ## Model server (KServe)
 
-[`infra/k8s/kserve-card-fraud.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/k8s/kserve-card-fraud.yaml)
+[`infra/k8s/kserve-card-fraud.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/kserve-card-fraud.yaml)
 defines the InferenceService `card-fraud` in namespace `serving`, on KServe 0.21 in Standard mode (formerly
 RawDeployment): a plain Deployment + Service without Knative Serving, so it fits the 8 GB machine. Knative is a
 Kubernetes add-on for serverless serving and event routing. The same file holds
 the drift feed's Knative Eventing Broker `default` and Trigger `drift-detector` ([drift.md](drift.md));
 `infra/k8s/platform.sh` installs Knative Eventing. The predictor is a custom KServe `Model`
-([`services/predictor/predictor.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/services/predictor/predictor.py)).
+([`services/predictor/predictor.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/services/predictor/predictor.py)).
 
 One image is one model version: the tag is the running version, a rollback is the previous tag, and a pod never
 starts without its model (no start-up download that can fail). Instances are dicts reordered by the booster's
 feature names, so callers never depend on column order; a missing feature is NaN, as in training. The response
 carries `model_version` and that version's `t_low` and `t_high`
 ([`predictor.py`
-L42-L48](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/services/predictor/predictor.py#L42-L48)):
+L42-L48](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/services/predictor/predictor.py#L42-L48)):
 
 ```python
 def predict(self, payload: dict, headers: dict | None = None) -> dict:
@@ -106,8 +106,8 @@ def predict(self, payload: dict, headers: dict | None = None) -> dict:
 
 `logger` (`mode: all`) adds KServe's agent sidecar on port 9081 in front of the model on 8080, sending every request
 and response to the Broker; NodePort 31080 points at 9081, so the Scoring API's calls pass it
-([`kserve-card-fraud.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/k8s/kserve-card-fraud.yaml),
-[`infra/k8s/nodeports.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/k8s/nodeports.yaml)):
+([`kserve-card-fraud.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/kserve-card-fraud.yaml),
+[`infra/k8s/nodeports.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/nodeports.yaml)):
 
 ```yaml
 apiVersion: serving.kserve.io/v1beta1
@@ -147,9 +147,9 @@ token out of the process list, and server-side apply keeps it out of a last-appl
 ## Fraud Scoring API
 
 The API
-([`services/scoring_api/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/services/scoring_api))
+([`services/scoring_api/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/edbe2a6/services/scoring_api))
 has four endpoints ([`main.py`
-L52-L81](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/services/scoring_api/app/main.py#L52-L81)):
+L52-L81](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/services/scoring_api/app/main.py#L52-L81)):
 
 | Endpoint | Purpose |
 |---|---|
@@ -169,7 +169,7 @@ its validation (`t_low` at 1% FPR, `t_high` at 0.1% FPR; FPR = false positive ra
 flagged). MLflow stores them as tags, and `fetch_model.py` copies them into `metadata.json`. The configured `T_LOW`
 and `T_HIGH` decide only for a model that sends none, such as an older image
 ([`services/scoring_api/app/policy.py`
-L20-L37](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/services/scoring_api/app/policy.py#L20-L37)):
+L20-L37](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/services/scoring_api/app/policy.py#L20-L37)):
 
 ```python
     def decide(self, score: float) -> Decision:
@@ -197,7 +197,7 @@ kind NodePort). On a timeout or failure of the feature store or the model, `Fall
 2,000,000 VND (Vietnamese dong), else step_up, never decline without evidence. The response says `fallback: true`;
 `fraud_fallbacks_total{cause}` records why (`features_timeout`, `model_error`, ...)
 ([`services/scoring_api/app/scorer.py`
-L58-L88](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/services/scoring_api/app/scorer.py#L58-L88)):
+L58-L88](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/services/scoring_api/app/scorer.py#L58-L88)):
 
 ```python
 async def score(self, req: ScoreRequest) -> ScoreResponse:
@@ -240,7 +240,7 @@ record without waiting for the broker ack, then answers. If Kafka goes away afte
 gives up after 50 ms and drops the record with a log line, so a Kafka outage adds at most 50 ms to a decision and
 never fails it. If Kafka is down at start, the API keeps scoring and only stops logging
 ([`services/scoring_api/app/clients.py`
-L94-L127](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/services/scoring_api/app/clients.py#L94-L127)).
+L94-L127](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/services/scoring_api/app/clients.py#L94-L127)).
 The topic is the record of decisions. The live Drift API does not read it; it gets KServe's payload logger events
 ([drift.md](drift.md)).
 
@@ -250,7 +250,7 @@ The scorer depends on two small interfaces, `FeatureSource` and `ModelSource`, a
 in `build_scorer` (fakes in tests, real clients in the app); the two policies are interchangeable strategies behind one
 `decide` call. The app factory `create_app` lets tests build an app with fakes and their own metrics registry
 ([`services/scoring_api/app/main.py`
-L28-L37](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/services/scoring_api/app/main.py#L28-L37)).
+L28-L37](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/services/scoring_api/app/main.py#L28-L37)).
 
 ## Model release pipeline
 
@@ -379,12 +379,12 @@ for two reasons:
    connection. After 1,000 requests at concurrency 32, serial requests are back at 25 ms with no fallback (before:
    100% fallback). `test_model_budget_does_not_cancel_the_http_call`
    ([`services/scoring_api/tests/test_clients.py`
-   L50](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/services/scoring_api/tests/test_clients.py#L50))
+   L50](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/services/scoring_api/tests/test_clients.py#L50))
    fails on the old code.
 
 The fix
 ([`clients.py`
-L68-L86](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/services/scoring_api/app/clients.py#L68-L86)):
+L68-L86](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/services/scoring_api/app/clients.py#L68-L86)):
 
 ```python
 async def predict(self, features: dict[str, float | None]) -> tuple[float, str, Thresholds]:

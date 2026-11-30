@@ -7,7 +7,7 @@ table it came from, which job wrote that table from which sources, and whether t
 
 | | |
 |---|---|
-| Code | [`infra/docker-compose.yaml` L493-L602](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/docker-compose.yaml#L493-L602), [`pipelines/airflow/dags/datahub_metadata.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/datahub_metadata.py), [`pipelines/airflow/dags/datahub_recipes/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/datahub_recipes) |
+| Code | [`infra/docker-compose.yaml` L493-L602](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/docker-compose.yaml#L493-L602), [`pipelines/airflow/dags/datahub_metadata.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/airflow/dags/datahub_metadata.py), [`pipelines/airflow/dags/datahub_recipes/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/edbe2a6/pipelines/airflow/dags/datahub_recipes) |
 | Runs on | compose profile `gov`: GMS (the metadata service) on 127.0.0.1:8083, UI on http://127.0.0.1:9002 |
 | Reads | OpenLineage events of every Spark job, the Airflow listener, Great Expectations (GE) results, `datahub ingest` of Postgres `core_banking`, the Kafka topics and the dbt artifacts |
 | Writes | its own Postgres and OpenSearch |
@@ -50,13 +50,13 @@ the frontend's `user.props` in place of the default `datahub:datahub`.
 
 | What | Sent by | How |
 |---|---|---|
-| Lakehouse tables (bronze / silver / gold / feat), their schema and lineage, column-level lineage | every Spark job, dbt included | OpenLineage listener in [`infra/conf/spark/spark-defaults.conf` L34-L44](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/conf/spark/spark-defaults.conf#L34-L44), posting to GMS `/openapi/openlineage/api/v1/lineage` ([openlineage.md](openlineage.md)) |
+| Lakehouse tables (bronze / silver / gold / feat), their schema and lineage, column-level lineage | every Spark job, dbt included | OpenLineage listener in [`infra/conf/spark/spark-defaults.conf` L34-L44](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/conf/spark/spark-defaults.conf#L34-L44), posting to GMS `/openapi/openlineage/api/v1/lineage` ([openlineage.md](openlineage.md)) |
 | DAGs, tasks, task runs | Airflow | DataHub's Airflow listener (`acryl-datahub-airflow-plugin`) |
-| Validation results (GE) | `publish_results` task of every validate stage ([`pipelines/airflow/dags/common.py` L115-L171](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/common.py#L115-L171)) | `AssertionInfo` + `AssertionRunEvent` per expectation, on the table's hive URN (DataHub's entity id) |
-| Core banking tables, Kafka topics, dbt models / docs / tests | `datahub_metadata` DAG | one `datahub ingest` per recipe in [`datahub_recipes/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/datahub_recipes) |
+| Validation results (GE) | `publish_results` task of every validate stage ([`pipelines/airflow/dags/common.py` L115-L171](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/airflow/dags/common.py#L115-L171)) | `AssertionInfo` + `AssertionRunEvent` per expectation, on the table's hive URN (DataHub's entity id) |
+| Core banking tables, Kafka topics, dbt models / docs / tests | `datahub_metadata` DAG | one `datahub ingest` per recipe in [`datahub_recipes/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/edbe2a6/pipelines/airflow/dags/datahub_recipes) |
 
 The DAG ([`datahub_metadata.py`
-L33-L37](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/datahub_metadata.py#L33-L37)):
+L33-L37](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/airflow/dags/datahub_metadata.py#L33-L37)):
 
 ```python
 with DAG("datahub_metadata", schedule="@daily", start_date=datetime(2026, 10, 1), catchup=False, max_active_runs=1,
@@ -110,7 +110,7 @@ Its direct inputs are `gold.fact_transaction` and `bronze.raw_disputes`:
 one DAG, `dp2_bronze_to_gold`. Its bronze inputs `raw_customers`, `raw_ref_province_mapping` and `raw_transactions`
 link through the task `build_silver`. OpenLineage reports DP2's MERGE without its source, so `build_silver` declares
 its inputs ([openlineage.md](openlineage.md#how-it-is-wired)). That task is now in
-[`pipelines/airflow/dags/dp2_bronze_to_silver.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/dp2_bronze_to_silver.py).
+[`pipelines/airflow/dags/dp2_bronze_to_silver.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/airflow/dags/dp2_bronze_to_silver.py).
 Downstream are dbt (the fact and `dim_date`), the labels and the PySpark comparison job:
 
 ![silver.stg_transactions lineage: upstream bronze.raw_customers, bronze.raw_ref_province_mapping and bronze.raw_transactions through build_silver and the MERGE job; downstream dbt, gold.dim_date, gold.fact_transaction and gold_pyspark.fact_transaction](../images/datahub_lineage_silver.png)
@@ -119,14 +119,14 @@ Downstream are dbt (the fact and `dim_date`), the labels and the PySpark compari
 
 Each table's upstream job carries the DAG's name: the OpenLineage job name `spark.openlineage.appName` is set to the
 DAG id for every Spark task ([`common.py`
-L93-L100](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/common.py#L93-L100)).
+L93-L100](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/airflow/dags/common.py#L93-L100)).
 
 `bronze.raw_transactions` takes one more step. DP1 publishes its lakeFS branch with a merge, an API call OpenLineage
 cannot see, so the DAG declares that hop
 ([`pipelines/airflow/dags/dp1_source_to_bronze.py`
-L40-L45](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/dp1_source_to_bronze.py#L40-L45),
-[dp1_source_to_bronze.py L56](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/dp1_source_to_bronze.py#L56),
-[dp1_source_to_bronze.py L61](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/dp1_source_to_bronze.py#L61);
+L40-L45](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/airflow/dags/dp1_source_to_bronze.py#L40-L45),
+[dp1_source_to_bronze.py L56](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/airflow/dags/dp1_source_to_bronze.py#L56),
+[dp1_source_to_bronze.py L61](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/airflow/dags/dp1_source_to_bronze.py#L61);
 [novel_lakefs_wap.md](novel_lakefs_wap.md#how-it-is-wired)). After the DP1 run of 2026-11-07, the repository's
 `bronze/raw_transactions` (S3, 16 columns) sits between the export and the table. `ingest_exports` writes it from
 `core-banking-export/transactions`, and `merge_to_main` turns it into `bronze.raw_transactions`. The old producer
@@ -145,7 +145,7 @@ run:
 Each GE result becomes an `AssertionInfo` (what is checked) and an `AssertionRunEvent` (this run's result), next to
 the dbt tests (from `run_results.json`). The assertion id hashes table, expectation and column, so every run lands on
 the same assertion ([`common.py`
-L130-L147](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/airflow/dags/common.py#L130-L147)):
+L130-L147](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/airflow/dags/common.py#L130-L147)):
 
 ```python
     for r in report["results"]:
@@ -180,7 +180,7 @@ On the Assertions tab the filters read Passing (10) and External (11), and the d
 
 ### A job Airflow does not run
 
-[`pipelines/spark/build_gold_pyspark.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/pipelines/spark/build_gold_pyspark.py),
+[`pipelines/spark/build_gold_pyspark.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/build_gold_pyspark.py),
 the hand-written comparison for the dbt gold layer that Airflow never runs, appears with its inputs and outputs after
 its first run:
 
@@ -198,14 +198,14 @@ tables written by path do not get from the listener.
   get `lookUpSchemaUnderSubject method not implemented` /
   `Error retrieving Avro value schema version for id 16`, and stop. Fix, as in DataHub's quickstart: set them (and
   `SCHEMA_REGISTRY_SYSTEM_UPDATE`) on system-update only ([`infra/docker-compose.yaml`
-  L540-L545](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/docker-compose.yaml#L540-L545)).
+  L540-L545](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/docker-compose.yaml#L540-L545)).
 - GMS consumes the legacy topic `MetadataChangeEvent_v4` (and its failed / audit topics), which system-update does not
   create and our broker does not auto-create. `infra/init_infra.py` creates them
   ([`init_infra.py`
-  L16-L18](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/init_infra.py#L16-L18)).
+  L16-L18](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/init_infra.py#L16-L18)).
 - Docker's DNS failed when the 8 GB Docker VM swapped: DataHub (GMS 1 GB heap, OpenSearch 512 MB) fits next to
   batch + orch only without the Spark Thrift Server ([airflow.md](airflow.md)).
 - `acryl-datahub-airflow-plugin` 1.6.x needs Airflow 3, and 1.5.0.6 pins a `sqlglotc` build no longer on PyPI;
   1.5.0.17 works with Airflow 2.10 and the v1.5.0.6 server
   ([`infra/airflow/Dockerfile`
-  L54-L61](https://github.com/cvinhnguyen/card-fraud-platform/blob/baf27b240f469bd3f9a92fd6da8ccc2a9ecbc8d3/infra/airflow/Dockerfile#L54-L61)).
+  L54-L61](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/airflow/Dockerfile#L54-L61)).
