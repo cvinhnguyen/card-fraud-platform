@@ -8,7 +8,7 @@ Five pictures describe the platform, from the most general to the most detailed.
 | [System diagram, Layers 1 and 2](#system-diagram-layers-1-and-2) | Which unit sends which data to which unit? | deployable units (compose containers, Kubernetes workloads), each with what it does |
 | [System diagram, Layer 3](#system-diagram-layer-3) | The same for the agents, the gateway and the model servers | deployable units |
 | [Deployment](#deployment) | Where does each unit run, on which port? | containers, Kubernetes workloads, host processes, with image and port |
-| [CI/CD](#cicd) | How does a new version reach the platform, and what happens when it is bad? | the steps of a release; one row per Jenkins pipeline |
+| [CI/CD](#cicd) | How does a new version reach the platform, and what happens when it is bad? | what starts a release; each Jenkins pipeline as its steps, by where it deploys |
 
 ## Overview
 
@@ -343,9 +343,12 @@ network path.
 Jenkins runs 11 pipelines, one per deployable unit ([cicd.md](operations/cicd.md)): each tests a change, versions it,
 deploys it, checks the running unit and brings back the version before when the check fails. One pipeline per unit
 lets each unit release and roll back on its own, keeps each credential in the pipeline that needs it, and gives each
-unit its own build history. The picture shows the shared path, then one flow per pipeline in layer order.
+unit its own build history. The picture shows what starts a release and the credentials Jenkins runs with. Under
+Jenkins is GHCR: Jenkins pushes each image there, and compose and the kind node pull it. Under that, each pipeline is
+drawn as its steps, grouped by where it deploys: six to Docker Compose on the left, five to the kind cluster on the
+right, each place first with what the pipelines change there.
 
-![CI/CD: the shared release path, then each of the 11 pipelines with its check and rollback](images/platform-cicd.png)
+![CI/CD: what starts a release, Jenkins and its credentials, GHCR, then the 11 pipelines by where they deploy, each with its check and rollback](images/platform-cicd.png)
 
 #### The path every release shares
 

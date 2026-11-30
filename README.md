@@ -207,11 +207,12 @@ and H100 GPU families. Its $100 of credit would last a 16 GB VM about 18 days
 ### CI/CD
 
 Jenkins runs 11 pipelines, one per deployable unit. Each tests a change, versions it, deploys it, checks the running
-unit and brings back the version before when the check fails. The picture draws each pipeline step by step, by layer:
-the model release (MLflow aliases to KServe), the agent release (Langfuse prompts to the Agents, two pipelines) and the
-other eight ([docs/architecture.md](docs/architecture.md#cicd), [cicd.md](docs/operations/cicd.md)).
+unit and brings back the version before when the check fails. Images go through GHCR: Jenkins pushes them, and compose
+and the kind node pull them. The picture draws each pipeline step by step, grouped by where it deploys: six to Docker
+Compose, five to the kind cluster
+([docs/architecture.md](docs/architecture.md#cicd), [cicd.md](docs/operations/cicd.md)).
 
-![CI/CD: the path every release shares, then each of the 11 pipelines step by step with its check and rollback](docs/images/platform-cicd.png)
+![CI/CD: what starts a release, Jenkins and its credentials, GHCR, then the 11 pipelines by where they deploy, each with its check and rollback](docs/images/platform-cicd.png)
 
 ## Repo structure
 
