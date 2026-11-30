@@ -691,7 +691,7 @@ services:
 
   # JupyterLab on the training image (ml/notebooks/): same library, Feast repo and Spark as the pipeline components.
   notebook:
-    image: fraud/ml-train:latest   # docker build -f ml/Dockerfile -t fraud/ml-train:latest .
+    image: ghcr.io/cvinhnguyen/fraud-ml-train:latest   # the last green release of the push jobs (code mounted below)
     profiles: [ml]
     container_name: notebook
     command: >-
@@ -715,9 +715,10 @@ services:
 
   # Feast push jobs: Flink's card_features_rt + card_device_seen -> online store (A) / offline Delta tables (B).
   # Two processes, two consumer groups: a slow Delta append never delays online freshness. B stays a single writer.
-  # Jenkins (ml/jobs/Jenkinsfile.stream) sets PUSH_JOBS_IMAGE to the released image in GHCR, tagged with the commit.
+  # Jenkins (ml/jobs/Jenkinsfile.stream) sets PUSH_JOBS_IMAGE to the released image in GHCR, tagged with the commit;
+  # the default :latest is the last green release. Every image comes from GHCR, none is built here.
   push-online:
-    image: ${PUSH_JOBS_IMAGE:-fraud/ml-train:latest}
+    image: ${PUSH_JOBS_IMAGE:-ghcr.io/cvinhnguyen/fraud-ml-train:latest}
     profiles: [ml]
     container_name: push-online
     command: [python3, /opt/ml/jobs/push_job.py, --to, online, --repo, /opt/ml/feature_repo, --batch, "2000"]
@@ -729,7 +730,7 @@ services:
     restart: unless-stopped
 
   push-offline:
-    image: ${PUSH_JOBS_IMAGE:-fraud/ml-train:latest}
+    image: ${PUSH_JOBS_IMAGE:-ghcr.io/cvinhnguyen/fraud-ml-train:latest}
     profiles: [ml]
     container_name: push-offline
     command: [python3, /opt/ml/jobs/push_job.py, --to, offline, --repo, /opt/ml/feature_repo, --batch, "50000",
@@ -738,10 +739,10 @@ services:
     restart: unless-stopped
 
   # Fraud Scoring API: Feast online features -> KServe predictor in kind (NodePort 31080) -> decision.
-  # Default: a local build. CI (services/scoring_api/Jenkinsfile) recreates it on ghcr.io/cvinhnguyen/fraud-scoring-api:<commit>.
+  # CI (services/scoring_api/Jenkinsfile) recreates it on ghcr.io/cvinhnguyen/fraud-scoring-api:<commit>, downloaded from
+  # GHCR; the default :latest is the last green release.
   scoring-api:
-    build: {context: ../services/scoring_api, target: runtime}
-    image: ${SCORING_API_IMAGE:-fraud/scoring-api:latest}
+    image: ${SCORING_API_IMAGE:-ghcr.io/cvinhnguyen/fraud-scoring-api:latest}
     profiles: [ml]
     container_name: scoring-api
     environment:
@@ -768,10 +769,10 @@ services:
 
   # Drift Detection API. Fed by the KServe payload logger: InferenceService card-fraud -> Knative Broker in kind ->
   # Trigger drift-detector -> http://drift-api:8000/v1/inference-events (infra/k8s/kserve-card-fraud.yaml).
-  # Default: a local build. CI (services/drift_api/Jenkinsfile) recreates it on ghcr.io/cvinhnguyen/fraud-drift-api:<commit>.
+  # CI (services/drift_api/Jenkinsfile) recreates it on ghcr.io/cvinhnguyen/fraud-drift-api:<commit>, downloaded from
+  # GHCR; the default :latest is the last green release.
   drift-api:
-    build: {context: ../services/drift_api, target: runtime}
-    image: ${DRIFT_API_IMAGE:-fraud/drift-api:latest}
+    image: ${DRIFT_API_IMAGE:-ghcr.io/cvinhnguyen/fraud-drift-api:latest}
     profiles: [ml]
     container_name: drift-api
     environment:

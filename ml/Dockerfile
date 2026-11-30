@@ -1,5 +1,6 @@
 # Layer 2 code image: the training library, the Feast repos, the jobs and tools on top of fraud/ml (dependencies only),
-# so a code change rebuilds in seconds. Build from the repo root: docker build -f ml/Dockerfile -t fraud/ml-train .
+# so a code change rebuilds in seconds. Jenkins builds it from the repo root and pushes
+# ghcr.io/cvinhnguyen/fraud-ml-train:<commit>; compose, KFP and the RAG steps download it from there.
 # Stages: code -> test (CI: docker build --target test ... && docker run --rm <image>) -> runtime (the default, last).
 ARG BASE=fraud/ml:0.1
 FROM ${BASE} AS code

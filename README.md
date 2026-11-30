@@ -225,7 +225,7 @@ pipelines/            Layer 1 data pipelines, and the Layer 3 RAG pipeline's CI
   dbt/                dbt-spark project: gold models and tests
   flink/              PyFlink jobs (mounted at /opt/flink/jobs) and their check scripts
   rag/                Jenkinsfile of the RAG data pipeline
-ml/                   Layer 2 ML code (Dockerfile = the fraud/ml-train code image, also the image the RAG steps run in)
+ml/                   Layer 2 ML code (Dockerfile = the code image ghcr.io/cvinhnguyen/fraud-ml-train, also run by the RAG steps)
   feature_repo/       Feast repo card_fraud: entities, sources, feature views, on-demand features, feature services
   feature_repo_kb/    Feast repo card_support_kb (Layer 3): policy chunks and their vectors (pgvector)
   fraud_ml/           library: the 5 classes above and the 7 pipeline steps
@@ -302,9 +302,8 @@ docker compose -f infra/docker-compose.yaml --profile core --profile batch --pro
 docker exec airflow-scheduler airflow dags backfill dp1_source_to_bronze -s 2026-10-12 -e 2026-10-15   # DP2/DP3 follow on the events
 
 # Layer 2: Feast, MLflow, notebook, APIs (profile ml); KFP + KServe on kind
-docker build -t fraud/ml:0.1 infra/ml                              # dependencies image, on top of fraud/spark:4.1.3 (batch profile build)
-docker build -f ml/Dockerfile -t fraud/ml-train:latest .           # code image: notebook, push jobs, KFP steps, RAG steps
-docker compose -f infra/docker-compose.yaml --profile core --profile ml up -d
+docker build -t fraud/ml:0.1 infra/ml                              # dependencies image: Jenkins builds the code image on it
+docker compose -f infra/docker-compose.yaml --profile core --profile ml up -d   # notebook, push jobs, APIs: images from GHCR (:latest)
 docker compose -f infra/docker-compose.yaml exec notebook feast -c /opt/ml/feature_repo apply   # order + bootstrap: docs/ml-platform/feature_store.md
 bash infra/k8s/up.sh && bash infra/k8s/platform.sh                 # kind cluster, KFP 2.17, KServe 0.21
 pip install kfp==2.17.0 kfp-kubernetes==2.17.0                      # host venv: the KFP client

@@ -1,8 +1,8 @@
 """Kubeflow pipeline `train_fraud_model`: the notebook's 7 steps as container components (fraud_ml.steps).
 
-Every component runs the code image fraud/ml-train (library + Feast repo), so a step is reproducible and can be
-re-run alone. Steps pass S3 paths and the MLflow run id; data stays in the lakehouse. `train` is distributed:
-its pod is the Spark driver and starts `executors` executor pods, the XGBoost workers.
+Every component runs the code image ghcr.io/cvinhnguyen/fraud-ml-train (library + Feast repo), so a step is
+reproducible and can be re-run alone. Steps pass S3 paths and the MLflow run id; data stays in the lakehouse.
+`train` is distributed: its pod is the Spark driver and starts `executors` executor pods, the XGBoost workers.
 
 Releases (ml/pipelines/Jenkinsfile): the image ghcr.io/cvinhnguyen/fraud-ml-train:<git sha>, and a KFP pipeline
 version named <git sha> whose every step runs that image. The MLflow run of each training records the image (tag

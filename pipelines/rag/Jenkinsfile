@@ -1,9 +1,10 @@
 // CI/CD of the RAG data pipeline (Airflow DAG rag_ingest). Stages: unit tests of the steps, the DAG imports in the
 // Airflow image, build and push the ml image the steps run in (ghcr.io/cvinhnguyen/fraud-ml-train:<commit>), release
-// it (Airflow Variable rag_image), then run the DAG, whose checks (row count, unique ids, text, embedding size, all
-// documents, online = offline) must pass. Runs when the steps, the DAG, the documents or the image changed (Jenkins
-// polls main), or by hand. Needs Airflow up (profile orch). Jenkins only holds the Airflow admin credential, not
-// Airflow's own secrets. If the run or its checks fail, post sets rag_image back to the image released before.
+// it (Airflow Variable rag_image; each step pulls it from GHCR), then run the DAG, whose checks (row count, unique ids,
+// text, embedding size, all documents, online = offline) must pass. Runs when the steps, the DAG, the documents or the
+// image changed (Jenkins polls main), or by hand. Needs Airflow up (profile orch). Jenkins only holds the Airflow admin
+// credential, not Airflow's own secrets. If the run or its checks fail, post sets rag_image back to the image released
+// before.
 pipeline {
   agent any
   options {
@@ -52,6 +53,9 @@ pipeline {
             withCredentials([usernamePassword(credentialsId: 'ghcr', usernameVariable: 'GHCR_USER', passwordVariable: 'GHCR_PW')]) {
               sh 'echo "$GHCR_PW" | docker login ghcr.io -u "$GHCR_USER" --password-stdin'
               sh '''docker build -f ml/Dockerfile --label org.opencontainers.image.revision=$(git rev-parse HEAD) -t $IMAGE:$TAG . && docker push $IMAGE:$TAG'''
+              // the deploy downloads the release from GHCR, so no local copy of it is kept (Docker keeps one that a
+              // container runs: a rerun of the live commit)
+              sh 'docker image rm $IMAGE:$TAG >/dev/null 2>&1 || true'
             }
           }
         }
@@ -61,7 +65,7 @@ pipeline {
               script {   // the image released before, for the rollback in post (the DAG's default when none was)
                 env.PREV_IMAGE = sh(returnStdout: true, script: '''
                   v=$(printf 'user = "%s:%s"\n' "$AF_USER" "$AF_PW" | curl -fsS -K - "$AIRFLOW/variables/rag_image" 2>/dev/null | jq -r .value)
-                  echo "${v:-fraud/ml-train:latest}"
+                  echo "${v:-$IMAGE:latest}"
                 ''').trim()
               }
               sh '''

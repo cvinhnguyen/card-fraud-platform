@@ -1,9 +1,10 @@
 // CI/CD of the Drift Detection API (compose service drift-api). The stages:
 //   1. unit tests with a coverage gate
 //   2. mutation test
-//   3. build and push ghcr.io/cvinhnguyen/fraud-drift-api:<commit>
-//   4. recreate the compose service on the new image
+//   3. build and push ghcr.io/cvinhnguyen/fraud-drift-api:<commit>, then delete the local copy
+//   4. recreate the compose service on the new image, downloaded from GHCR (--pull always)
 //   5. smoke test: /readyz, and /v1/drift reports the model version of its reference profile
+//   6. move :latest in GHCR, the compose default, to the release
 // A failure after the recreate puts back the image the container ran before.
 // Jenkins polls main and runs this when services/drift_api changes; it can also run by hand.
 // The reference profile is a host file, services/predictor/model/reference_profile.json, written by fetch_model.py or
@@ -59,6 +60,9 @@ pipeline {
               sh 'echo "$GHCR_PW" | docker login ghcr.io -u "$GHCR_USER" --password-stdin'
               sh '''docker build --target runtime --label org.opencontainers.image.revision=$(git rev-parse HEAD) \
                       -t $IMAGE:$TAG $SVC && docker push $IMAGE:$TAG'''
+              // the deploy downloads the release from GHCR, so no local copy of it is kept (Docker keeps one that a
+              // container runs: a rerun of the live commit)
+              sh 'docker image rm $IMAGE:$TAG >/dev/null 2>&1 || true'
             }
           }
         }
@@ -71,7 +75,7 @@ pipeline {
                 [ -n "$ref" ] || { echo "drift-api is not running: start it once by hand (docker compose --profile ml up -d drift-api)" >&2; exit 1; }
                 echo "$ref" > reference-path.txt
                 docker inspect drift-api --format '{{.Config.Image}}' > prev-image.txt
-                DRIFT_API_IMAGE=$IMAGE:$TAG DRIFT_REFERENCE="$ref" $COMPOSE --profile ml up -d --no-deps --no-build --wait drift-api
+                DRIFT_API_IMAGE=$IMAGE:$TAG DRIFT_REFERENCE="$ref" $COMPOSE --profile ml up -d --no-deps --no-build --pull always --wait drift-api
                 docker inspect drift-api --format '{{.Name}} {{.Config.Image}} {{index .Config.Labels "org.opencontainers.image.revision"}}'
               '''
             }
@@ -88,13 +92,16 @@ pipeline {
             '''
           }
         }
+        stage('Latest in GHCR') {
+          // :latest is the compose default image. It moves to this release only after a green smoke test, so a
+          // `docker compose up` by hand keeps the release (docker ps then shows :latest; the commit is the image
+          // label org.opencontainers.image.revision)
+          steps { sh 'docker tag $IMAGE:$TAG $IMAGE:latest && docker push $IMAGE:latest' }
+        }
       }
     }
   }
   post {
-    // the compose file's default image becomes the release too, so a `docker compose up` by hand keeps it
-    // (docker ps then shows :latest; the commit is the image label org.opencontainers.image.revision)
-    success { sh '[ -n "${TAG:-}" ] && docker image inspect $IMAGE:$TAG >/dev/null 2>&1 && docker tag $IMAGE:$TAG fraud/drift-api:latest || true' }
     unsuccessful {   // failed or aborted: an abort after the deploy rolls back too
       withCredentials([string(credentialsId: 'redis-password', variable: 'REDIS_PASSWORD')]) {
         sh '''
