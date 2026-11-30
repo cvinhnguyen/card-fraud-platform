@@ -71,7 +71,8 @@ wires the steps. They pass S3 paths and the MLflow run id, never data; each run'
 ## Run it
 
 Prerequisites: the `ml` profile for the notebook; for the pipeline, kind with Kubeflow Pipelines and the code image
-on GitHub Container Registry ([Releases](#releases-cicd)). A run by hand uses the newest image (`:latest`):
+on GitHub Container Registry ([Releases](#releases-cicd)). A run by hand uses `:latest`, the last green release of
+the push jobs:
 
 ```bash
 # notebook (compose profile ml; token = JUPYTER_TOKEN in infra/.env)
@@ -94,7 +95,7 @@ sha names everything in a release:
 | Stage | What it does |
 |---|---|
 | Unit tests | registry, training and `test_train_pipeline.py` (the compiled pipeline runs only its own image), in the ml image's test stage |
-| Build + push image | `ghcr.io/cvinhnguyen/fraud-ml-train:<sha>`, and `:latest` for runs by hand; public, so kind pulls it without a secret |
+| Build + push image | `ghcr.io/cvinhnguyen/fraud-ml-train:<sha>` (`:latest` stays with the push jobs, which move it after their smoke test); public, so kind pulls it without a secret |
 | Pipeline version | in that image: compile with `ML_IMAGE` = the `<sha>` image, assert every step runs it, upload as version `<sha>` of KFP pipeline `train_fraud_model` |
 | Check version | reads it back from the KFP API: every container must be the `<sha>` image |
 | Release to Airflow | the Variable `train_release` = `{"pipeline_id", "version_id", "version", "image"}` |

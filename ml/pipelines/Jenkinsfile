@@ -9,7 +9,8 @@
 //
 // Versioning: one id, the git short sha, is the image tag and the pipeline version name. Each training run tags its
 // MLflow run with ml_image (step 1), so a model version leads back to its commit. The Variable moves last, after
-// the check, so a failed build leaves the drift DAG on the release it had; :latest also moves, for runs by hand.
+// the check, so a failed build leaves the drift DAG on the release it had. :latest is not moved here: the push jobs
+// (ml/jobs/Jenkinsfile.stream) move it after their smoke test, and a run by hand uses that release.
 pipeline {
   agent any
   options {
@@ -48,11 +49,11 @@ pipeline {
         }
         stage('Build + push image') {
           steps {
-            sh 'docker build -f ml/Dockerfile -t $IMAGE:$TAG -t $IMAGE:latest .'
+            sh 'docker build -f ml/Dockerfile -t $IMAGE:$TAG .'
             withCredentials([usernamePassword(credentialsId: 'ghcr', usernameVariable: 'GHCR_USER', passwordVariable: 'GHCR_PW')]) {
               sh 'echo "$GHCR_PW" | docker login ghcr.io -u "$GHCR_USER" --password-stdin'
             }
-            sh 'docker push $IMAGE:$TAG && docker push $IMAGE:latest'
+            sh 'docker push $IMAGE:$TAG'
           }
         }
         stage('Pipeline version') {
