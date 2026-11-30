@@ -715,7 +715,7 @@ services:
 
   # Feast push jobs: Flink's card_features_rt + card_device_seen -> online store (A) / offline Delta tables (B).
   # Two processes, two consumer groups: a slow Delta append never delays online freshness. B stays a single writer.
-  # Jenkins (ml/jobs/Jenkinsfile.stream) sets PUSH_JOBS_IMAGE to the released image in GHCR, tagged with the commit;
+  # Jenkins (ml/jobs/Jenkinsfile.stream) sets PUSH_JOBS_IMAGE to the released image in GHCR, tagged push-<commit>;
   # the default :latest is the last green release. Every image comes from GHCR, none is built here.
   push-online:
     image: ${PUSH_JOBS_IMAGE:-ghcr.io/cvinhnguyen/fraud-ml-train:latest}

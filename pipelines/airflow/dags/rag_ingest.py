@@ -10,7 +10,7 @@ card support agents). Run when the documents change (manually or from CI); every
 | `validate_rag.publish_results` | logs the checks, sends them to DataHub as assertions on the feature view, fails the run on any failure |
 
 The steps (`ml/jobs/rag_ingest.py`) run in the ml image that the CI pipeline built and released. The Airflow Variable
-`rag_image` names it: pipelines/rag/Jenkinsfile sets it to ghcr.io/cvinhnguyen/fraud-ml-train:<commit> on each
+`rag_image` names it: pipelines/rag/Jenkinsfile sets it to ghcr.io/cvinhnguyen/fraud-ml-train:rag-<commit> on each
 release, and ghcr.io/cvinhnguyen/fraud-ml-train:latest (the last green release of the push jobs) is used until then.
 Each step runs as a sibling container on the compose network, created through docker-proxy (Airflow has no Docker
 socket), and downloads its image from GHCR on every run (force_pull), so a step runs what the registry holds.

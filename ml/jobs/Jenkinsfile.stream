@@ -1,11 +1,11 @@
 // CI/CD of the stream feature jobs: push-online writes to Redis, push-offline to Delta. Stages:
 //   1. unit tests in the ml image's test stage
-//   2. build and push ghcr.io/cvinhnguyen/fraud-ml-train:<commit>, then delete the local copy
+//   2. build and push ghcr.io/cvinhnguyen/fraud-ml-train:push-<commit>, then delete the local copy
 //   3. recreate both compose services on that tag, downloaded from GHCR (--pull always)
 //   4. smoke test: one message end to end (ml/tools/stream_smoke.py)
 //   5. move :latest in GHCR, the compose default of the push jobs and the notebook, to the release
 // Runs when the jobs, the ML library, the Feast repo, the image or the smoke test changed (Jenkins polls main), or
-// by hand. The running containers show the release: their image is the commit's tag. If the smoke test fails after
+// by hand. The running containers show the release: their image tag is push-<commit>. If the smoke test fails after
 // the deploy, post recreates both services on the image they ran before.
 pipeline {
   agent any
@@ -32,7 +32,8 @@ pipeline {
       stages {
         stage('Version') {
           steps {
-            script { env.TAG = sh(script: 'git rev-parse --short=7 HEAD', returnStdout: true).trim() }
+            // push-: the training and RAG pipelines push their own builds of this commit to the same package
+            script { env.TAG = 'push-' + sh(script: 'git rev-parse --short=7 HEAD', returnStdout: true).trim() }
             echo "image ${IMAGE}:${TAG}"
           }
         }

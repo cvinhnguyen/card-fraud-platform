@@ -175,7 +175,7 @@ L113-L122](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/jo
 
 Both push jobs run
 [`ml/jobs/push_job.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/jobs/push_job.py)
-from the ml code image (`ghcr.io/cvinhnguyen/fraud-ml-train:<commit>` after a release). Jenkins pipeline
+from the ml code image (`ghcr.io/cvinhnguyen/fraud-ml-train:push-<commit>` after a release). Jenkins pipeline
 `stream-feature-jobs`
 ([`ml/jobs/Jenkinsfile.stream`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/jobs/Jenkinsfile.stream),
 [cicd.md](../operations/cicd.md#stream-feature-jobs)) tests, builds and pushes the image, recreates both jobs on it,
