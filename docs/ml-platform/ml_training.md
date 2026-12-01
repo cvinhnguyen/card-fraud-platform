@@ -1,59 +1,17 @@
 # Model training
 
-Layer 2 (ML platform) trains the fraud model, retrains it as fraud changes, and keeps every model traceable to its
-data. The seven functions of
+**Status:** done; runs on Kubeflow Pipelines (KFP) in the local kind cluster (Kubernetes in Docker) and in the
+notebook; last measured in the 2026-11-12 pipeline run.
+
+Layer 2 ([ML platform](../architecture.md#layer-2-the-ml-platform-right-panel)) trains the fraud model, retrains it as
+fraud changes, and keeps every model traceable to its data. The seven functions of
 [`ml/fraud_ml/steps.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/steps.py)
-run two ways. In the notebook
-[`ml/notebooks/fraud_model.ipynb`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/notebooks/fraud_model.ipynb),
-a person runs them step by step to explore the data and train the first model. The training pipeline
-`train_fraud_model` on Kubeflow Pipelines (KFP) runs them unattended, started by hand or by the daily drift pipeline
-when the model gets worse ([drift.md](drift.md)).
+run step by step in a notebook and unattended in the KFP pipeline `train_fraud_model`. On the test period of the
+2026-10-20 notebook run, XGBoost reached PR-AUC 0.858 against 0.584 for logistic regression, with the same recall at
+1% FPR (0.914) as the baseline. It stopped 90% of the frauds, and 7 of 10 of its declines were correct. The
+pipeline's first model, v1, which took the `production` alias, reached 0.828 on the same test period.
 
-| | |
-|---|---|
-| Code | [`ml/fraud_ml/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/edbe2a6/ml/fraud_ml), [`ml/pipelines/train_fraud_model.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/pipelines/train_fraud_model.py), [`ml/notebooks/fraud_model.ipynb`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/notebooks/fraud_model.ipynb) |
-| Runs on | notebook: compose service `notebook` (profile `ml`, port 8899); pipeline: Kubeflow Pipelines in namespace `kubeflow` of kind (Kubernetes in Docker, the local cluster), the `train` step with 2 Spark executor pods |
-| Reads | `gold.label_transaction` at the Delta version written on `label_as_of` (time travel); Feast feature service `fraud_model_v1` through the Spark offline store |
-| Writes | Delta table `s3://lakehouse/ml/training_set_fraud_model_v1` (one version per run); run files in `s3://lakehouse/ml/runs/<run id>/`; MLflow experiment `card_fraud`; registered model `card_fraud_xgb`: one new version per run, tagged `passed`, alias `challenger` only when it passed, with its `reference_profile.json` |
-| Related | [feature_store.md](feature_store.md), [serving.md](serving.md), [drift.md](drift.md) |
-
-## Where it fits
-
-Training is the right side of Layer 2 in the
-[overview](../architecture.md#layer-2-the-ml-platform-right-panel):
-
-- Its labels come from `gold.label_transaction`, written by DP2, the batch pipeline that builds silver and gold
-  ([spark_jobs.md](../data-platform/spark_jobs.md)). Its features come from the Feast offline store
-  ([feature_store.md](feature_store.md)).
-- Each run adds a new MLflow version. The version behind `production` runs in the KServe image `fraud-predictor`,
-  which the Scoring API calls ([Evaluation and promotion](#evaluation-and-promotion)).
-- The daily drift pipeline (Airflow DAG `drift_monitoring`) starts a run when live data moves away from the training
-  data or the model gets worse ([drift.md](drift.md)).
-
-## How it works
-
-The seven steps, each a pod in the pipeline and a function call in the notebook:
-
-1. `load_labels` reads the labels as known on day D (`label_as_of`), only payments whose label is final. Fraud is
-   known only once disputed, up to 60 days later: the label delay ([Labels and the split](#labels-and-the-split)).
-2. `get_training_data` joins each labelled payment with its 20 features as of that moment (point-in-time join) and
-   saves the result as a new Delta table version. This keeps the future out of training, and anyone can rebuild a
-   model's exact rows ([Features and data versioning](#features-and-data-versioning)).
-3. `validate_data` checks unique keys, that every feature is present and numeric, null shares under limits, rows and
-   frauds per split, and a plausible fraud rate. A broken input stops the run before training
-   ([`steps.py`
-   L118-L128](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/steps.py#L118-L128)).
-4. `time_split` cuts train, validation and test windows in time order, with 60-day gaps, because a random split leaks
-   next month's fraud pattern into training ([Labels and the split](#labels-and-the-split)).
-5. `train` fits a logistic-regression baseline and XGBoost on 2 Spark executor pods. The baseline is the bar, and
-   XGBoost gets served ([Models](#models)).
-6. `evaluate` sets thresholds on validation and scores the test period with the new model, the baseline and the
-   current `production` model. Only a better model goes further ([Evaluation and promotion](#evaluation-and-promotion)).
-7. `register` always adds a new MLflow version with thresholds, data versions and tag `passed` (True or False), and
-   the alias `challenger` only if step 6 passed. No model is lost, and a person decides what moves to `production`
-   ([Evaluation and promotion](#evaluation-and-promotion)).
-
-What each step passes on:
+Code: [`ml/fraud_ml/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/edbe2a6/ml/fraud_ml) · [`ml/pipelines/train_fraud_model.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/pipelines/train_fraud_model.py) · [`ml/notebooks/fraud_model.ipynb`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/notebooks/fraud_model.ipynb)
 
 ```mermaid
 flowchart LR
@@ -63,98 +21,64 @@ flowchart LR
     s6 -->|"passed (True or False)"| s7["7 register<br/>new MLflow version, tag passed<br/>alias challenger only if passed"]
 ```
 
+Each step (`load_labels`, `get_training_data`, `validate_data`, `time_split`, `train`, `evaluate`, `register`) is a
+pod in the pipeline and a function call in the notebook.
 [`train_fraud_model.py`
 L114-L136](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/pipelines/train_fraud_model.py#L114-L136)
-wires the steps. They pass S3 paths and the MLflow run id, never data; each run's files live in
-`s3://lakehouse/ml/runs/<run id>/`.
+wires them, passing S3 paths and the MLflow run id, never data. `validate_data` stops the run on bad input
+([`steps.py`
+L118-L128](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/steps.py#L118-L128)). A run
+reads the labels DP2 writes ([spark_jobs.md](../data-platform/spark_jobs.md)) and the feature service
+`fraud_model_v1` ([feature_store.md](feature_store.md)). It writes a version of
+`s3://lakehouse/ml/training_set_fraud_model_v1`, a run in the MLflow experiment `card_fraud` and a version of the
+registered model `card_fraud_xgb`.
 
-## Run it
+Five classes carry the ML logic that the steps call:
 
-Prerequisites: the `ml` profile for the notebook; for the pipeline, kind with Kubeflow Pipelines and the code image
-on GitHub Container Registry ([Releases](#releases-cicd)). A run by hand uses `:latest`, the last green release of
-the push jobs:
-
-```bash
-# notebook (compose profile ml; token = JUPYTER_TOKEN in infra/.env)
-docker compose -f infra/docker-compose.yaml --profile ml up -d notebook      # http://127.0.0.1:8899
-# pipeline (kind cluster with Kubeflow Pipelines: infra/k8s/up.sh + infra/k8s/platform.sh)
-kubectl -n kubeflow port-forward svc/ml-pipeline 8888:8888 &
-KFP_HOST=http://127.0.0.1:8888 python ml/pipelines/train_fraud_model.py --run --label-as-of 2026-11-08
-# label_as_of = day D: load_labels reads the gold.label_transaction version that the DP2 gold run wrote on D (or the
-# last one before D). Both tables keep 365 days of versions; before that fix a day older than 7 days failed with
-# DELTA_UNSUPPORTED_TIME_TRAVEL_BEYOND_DELETED_FILE_RETENTION_DURATION (see Gotchas).
-python ml/pipelines/train_fraud_model.py --compile    # only writes ml/pipelines/train_fraud_model.yaml (drift DAG fallback before any release)
-```
-
-## Releases (CI/CD)
-
-The Jenkins job `training-pipeline` ([`ml/pipelines/Jenkinsfile`](../../ml/pipelines/Jenkinsfile)) builds the code
-image and releases the pipeline when the pipeline, the ML library, the Feast repo or the image change. The git short
-sha names everything in a release:
-
-| Stage | What it does |
-|---|---|
-| Unit tests | registry, training and `test_train_pipeline.py` (the compiled pipeline runs only its own image), in the ml image's test stage |
-| Build + push image | `ghcr.io/cvinhnguyen/fraud-ml-train:<sha>` (`:latest` stays with the push jobs, which move it after their smoke test); public, so kind pulls it without a secret |
-| Pipeline version | in that image: compile with `ML_IMAGE` = the `<sha>` image, assert every step runs it, upload as version `<sha>` of KFP pipeline `train_fraud_model` |
-| Check version | reads it back from the KFP API: every container must be the `<sha>` image |
-| Release to Airflow | the Variable `train_release` = `{"pipeline_id", "version_id", "version", "image"}` |
-
-The drift DAG's `trigger_retraining` runs the version in `train_release` (before the first release, the package
-compiled in the repo, `ml/pipelines/train_fraud_model.yaml`). The Variable moves last, after the check, so a failed
-build leaves the drift DAG's version alone. To go back, set `train_release` to an older version's JSON (from its
-build's Jenkins log).
-
-Tracing: step 1 tags the MLflow run with `ml_image` (image and sha) next to `kfp_run_id`, each model version tags its
-`run_id`, and a released version's run shows `<sha>` on its KFP page.
-
-```bash
-docker exec airflow-scheduler airflow variables get train_release   # the version the drift DAG starts
-```
+| Class | File | Job |
+|---|---|---|
+| `TrainingDataService` | [`ml/fraud_ml/data.py` L56](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/data.py#L56) | Labels as of a date, Feast point-in-time join, versioned training set (Delta) |
+| `FraudModelTrainer` | [`ml/fraud_ml/train.py` L27](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/train.py#L27) | Logistic-regression baseline + distributed `SparkXGBClassifier` |
+| `ModelEvaluator` | [`ml/fraud_ml/evaluate.py` L30](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/evaluate.py#L30) | Thresholds on validation, test metrics, gate vs baseline and `production` |
+| `ModelRegistry` | [`ml/fraud_ml/registry.py` L26](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/registry.py#L26) | MLflow logging, model versions and aliases |
+| `FraudScorer` | [`services/scoring_api/app/scorer.py` L34](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/services/scoring_api/app/scorer.py#L34) | Request -> features -> score -> decision, fallback when KServe is down |
 
 ## Labels and the split
 
-A label is final 60 days after the payment (disputes arrive up to 60 days late). Training "as of" day D reads
-`gold.label_transaction` at the Delta version `build_labels` wrote on D (each commit carries
-`userMetadata label_as_of=D`), read back in
-[`ml/fraud_ml/data.py`
-L66-L75](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/data.py#L66-L75).
-So a retrain next month can rebuild exactly the labels this run saw. The last 60 days before D are immature and left
-out.
+A label is final 60 days after the payment, once disputes have arrived. Training as of day D (`label_as_of`) reads
+`gold.label_transaction` at the Delta version that `build_labels` wrote on D
+([`ml/fraud_ml/data.py`
+L66-L75](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/data.py#L66-L75)), so a later
+retrain can rebuild exactly these labels. The last 60 days before D are immature and left out.
 
 ```text
 ... train ... | 60 d gap | val (60 d) | 60 d gap | test (60 d) | 60 d immature | D
 ```
 
-The split is by time (step 4). Each gap is 60 days because a model trained up to day T is usable only from T + 60 d,
-when T's labels are known (`TimeSplitter`,
-[`ml/fraud_ml/split.py`
-L32-L40](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/split.py#L32-L40)).
+Each gap is 60 days because a model trained up to day T is usable only from T + 60 d, when T's labels are known
+([`ml/fraud_ml/split.py`
+L32-L40](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/split.py#L32-L40)). The time
+order keeps future fraud out of training.
 
-Fraud is ~0.3% of payments. Train-period negatives (legitimate payments) are downsampled to 2% by a hash of
-`transaction_id`, so every run keeps the same rows and the training set changes only where the data did. Their
-sample weight is 50
+Fraud is ~0.3% of payments. A hash of `transaction_id` keeps the same 2% of train-period legitimate payments in
+every run, each with a sample weight of 50
 ([`data.py`
-L105-L112](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/data.py#L105-L112),
-which also sets the `event_timestamp` below). Validation and test keep every row, so their metrics reflect the real
-fraud rate.
+L105-L112](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/data.py#L105-L112)).
+Validation and test keep every row, so their metrics reflect the real fraud rate.
 
 ## Features and data versioning
 
-Each entity row holds card_id, device_id, the request fields and `event_timestamp = txn_ts - 1 ms`; the 1 ms is
-explained in [feature_store.md](feature_store.md). Feast's Spark offline store joins each row with the feature values
-valid at that instant, on-demand features included
+Each entity row has `event_timestamp = txn_ts - 1 ms` ([feature_store.md](feature_store.md) explains why). Feast's
+Spark offline store joins it with the feature values valid at that instant
 ([`data.py`
 L114-L117](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/data.py#L114-L117)).
 
-The result is MERGEd into one Delta table per feature service, `s3://lakehouse/ml/training_set_fraud_model_v1`, with
-deletion vectors: Delta marks deleted rows in a small side file instead of rewriting the data files. The MERGE
-matches rows on `transaction_id` *and* `row_hash` (a hash of every other column). A run on almost
-the same data then stores just its new rows, and `VERSION AS OF n` returns any run's exact training set. The validate
-and split steps read it with Spark
+Step 2 MERGEs the result into one Delta table with deletion vectors, which mark deleted rows in a small side file
+instead of rewriting data files. Matching on `transaction_id` *and* `row_hash` means a run stores only its changed
+rows, and `VERSION AS OF n` returns any run's exact training set. The later steps read the table with Spark
 ([`ml/fraud_ml/steps.py`
-L46-L53](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/steps.py#L46-L53))
-because the `deltalake` reader (0.25 and 1.1.4 tested) refuses deletion vectors.
+L46-L53](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/steps.py#L46-L53)), because the
+`deltalake` reader refuses deletion vectors.
 
 The MERGE, in `TrainingDataService.save_versioned`
 ([`data.py`
@@ -182,7 +106,7 @@ def save_versioned(self, df: pd.DataFrame, path: str) -> int:
     return delta_version(self.spark, path)
 ```
 
-History of the table on 2026-10-19 (`DESCRIBE HISTORY` + the Delta log), one version per pipeline run or table change:
+The table history on 2026-10-19 has one version per pipeline run or table change:
 
 | Version | Run (`label_as_of`) | Operation | New data written | Files rewritten | Rows inserted / deleted |
 |---:|---|---|---:|---:|---:|
@@ -193,13 +117,11 @@ History of the table on 2026-10-19 (`DESCRIBE HISTORY` + the Delta log), one ver
 | 4 | one-off | enable deletion vectors | - | - | - |
 | 5 | 2026-11-04 | MERGE on id + hash, deletion vectors | 1.2 MB + 0.2 KB of deletion vectors | 0 | 15,786 / 15,809 |
 
-Version 5 is the wanted behaviour: a day later 1.5% of the rows changed, and it stores just those (60x less than
-version 3 for the same kind of change). Versions 1 to 3 show two wrong turns. Version 1 merged without `row_hash`,
-which version 2 added. Deletion vectors were switched off to fix the validate and split reader, so versions 1 and 3
-were full copies. MLflow records the training-set version with the version of every input table (`data_version.label_transaction`, `data_version.feat_card_txn_stats_daily`, ..., logged in
-[`steps.py`
-L82-L86](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/steps.py#L82-L86)),
-so one run id points to its exact data.
+Version 5 stored just the 1.5% of rows that changed, 60x less than version 3, which ran without deletion vectors.
+MLflow logs the version of every input table next to the training-set version
+([`steps.py`
+L82-L86](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/steps.py#L82-L86)), so one run
+id points to its exact data.
 
 ## Models
 
@@ -212,26 +134,20 @@ fits both models:
 | Logistic regression (median impute, scaler, `class_weight=balanced`) | simple, explainable baseline: the bar XGBoost must clear |
 | XGBoost (`xgboost.spark.SparkXGBClassifier`, `num_workers=2`) | non-linear, handles NaN natively; the model that gets served |
 
-In the KFP component `train`, the pod is the Spark driver (`k8s://https://kubernetes.default.svc:443`) with 2
-executor pods: `SparkXGBClassifier(num_workers=2)` trains one model as two Spark tasks on shards of the rows, and
-the two workers combine their gradient statistics after every boosting round. Executors get their S3 keys from the
-Kubernetes secret `s3-credentials` (`spark.kubernetes.executor.secretKeyRef`, session in
-[`ml/fraud_ml/spark.py`
+In the KFP `train` step, the pod is the Spark driver with 2 executor pods. `SparkXGBClassifier(num_workers=2)` trains
+one model with two workers, each on a shard of the rows, which share gradient statistics after every round
+([`ml/fraud_ml/spark.py`
 L36-L48](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/spark.py#L36-L48)).
-The notebook runs the same code on `local[2]`. Row order decides which worker gets which row, so rows are sorted by
-`transaction_id` first and the same training set gives the same booster (the trained XGBoost model)
-([notebook run](#notebook-run-on-2026-10-20-label_as_of-2026-10-15)).
 
-The validation split is the early-stopping set (`validation_indicator_col`; stop after 30 rounds without a gain in
-PR-AUC, the area under the precision-recall curve,
-[`train.py`
+Validation is the early-stopping set: training stops after 30 rounds without a gain in PR-AUC, the area under the
+precision-recall curve
+([`train.py`
 L21-L23](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/train.py#L21-L23)).
-The fitted booster still holds up to 30 rounds past the best one, and `inplace_predict` (used by evaluation, the
-predictor and the drift job) runs every tree. Since 2026-11-12, `best_trees` cuts the booster at the best round
-before saving, checked by `ml/jobs/tests/test_train.py`. The runs below are older and kept the extra rounds. The weight of 50 on the downsampled negatives
-(1 / the 2% rate) keeps probabilities on the real fraud rate, which a `scale_pos_weight` would distort.
+Since 2026-11-12, `best_trees` cuts the saved booster (the trained XGBoost model) at the best round. The weight of
+50 on the downsampled negatives keeps probabilities on the real fraud rate.
 
-`FraudModelTrainer.fit_xgboost`
+`FraudModelTrainer.fit_xgboost` sorts and then shuffles the rows with a fixed seed, so the same training set gives
+the same booster
 ([`train.py`
 L41-L60](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/train.py#L41-L60)):
 
@@ -269,64 +185,73 @@ sets the thresholds, computes the test metrics and decides whether the new model
 |---|---|
 | `t_high` (decline) | score above which 0.1% of legitimate validation payments fall |
 | `t_low` (step-up: ask for a one-time password, OTP) | score above which 1% of legitimate validation payments fall |
-| metrics on test | PR-AUC, ROC-AUC (the area under the ROC curve; it flatters weak models on rare classes, so PR-AUC leads), recall at 1% FPR (false positive rate: the share of legitimate payments flagged), decline precision / recall, decline and step-up rates |
+| metrics on test | PR-AUC, ROC-AUC, recall at 1% FPR (false positive rate: the share of legitimate payments flagged), decline precision / recall, decline and step-up rates |
 | `passed` | no production model yet, or PR-AUC gain >= 0.005 and recall at 1% FPR not worse than production's on the same test period |
 
-Production is scored on the new test period too, since an old test score came from easier or harder months
+Production is rescored on the new test period, because an old score came from easier or harder months
 ([`steps.py`
-L213-L224](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/steps.py#L213-L224),
-which then applies `ModelEvaluator.passed`). The minimum PR-AUC gain is the pipeline parameter `min_pr_auc_gain`
-(default 0.005).
+L213-L224](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/steps.py#L213-L224)).
 
 `register` runs for every model
-([`ml/fraud_ml/registry.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/registry.py),
-[`train_fraud_model.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/pipelines/train_fraud_model.py))
-and takes the `passed` output of `evaluate`. It logs the booster (JSON format, signature, input example) as a new
-version tagged with its thresholds, test PR-AUC, feature service and `passed` = True or False, and only a passed model
-gets the alias `challenger`. A rejected one stays a version without an alias, to inspect, compare or promote by hand.
+([`ml/fraud_ml/registry.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/registry.py)).
+It logs the booster as a version tagged with its thresholds, test PR-AUC and `passed`. Only a passed model gets the
+alias `challenger`, and a rejected one stays available to inspect.
 
-The very first model that passes takes both aliases. After that a person promotes a model by moving `production`, and
-a rollback moves it back. Jenkins follows the aliases: a new `challenger` runs with no traffic until a person approves
-an A/B test on 10% of the cards ([serving.md](serving.md#model-release-pipeline)).
-
-The unit test
+The first model that passes also takes `production`. After that a person promotes a model by moving `production`,
+after an A/B test on 10% of the cards ([serving.md](serving.md#model-release-pipeline)). The unit test
 [`ml/jobs/tests/test_registry.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/jobs/tests/test_registry.py)
-checks this on a throwaway MLflow file store (a rejected model becomes a version tagged `passed=False` with no alias;
-the next passing one becomes `challenger` and, as the first, `production`), in the ml image's test stage.
+checks this flow on a throwaway MLflow file store. The version behind `production` runs in the KServe image
+`fraud-predictor`, which the Scoring API calls.
 
 `evaluate` also writes the drift reference `reference_profile.json`
 ([`steps.py`
-L233-L240](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/steps.py#L233-L240),
-built by [`ml/fraud_ml/profile.py`
-L23-L31](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/profile.py#L23-L31)):
-the validation period's decile edges and bin shares of every input and the score ([drift.md](drift.md)).
+L233-L240](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/steps.py#L233-L240)): the
+validation period's decile edges for every input and the score ([drift.md](drift.md)).
 
 ## Step sizing on kind
 
-The pipeline runs on the single 7.75 GiB kind node, where KFP's own pods request 3.5 GiB and use ~2.9 GB. Every step
-requests 1 GiB and runs alone; the request is in
-[`train_fraud_model.py`
-L108-L110](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/pipelines/train_fraud_model.py#L108-L110),
-each limit where the step is wired
+The pipeline runs in namespace `kubeflow` on one 7.75 GiB kind node, where KFP's own pods request 3.5 GiB. Every
+step requests 1 GiB and runs alone, with its own limit
 ([`train_fraud_model.py`
-L123-L136](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/pipelines/train_fraud_model.py#L123-L136));
+L123-L136](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/pipelines/train_fraud_model.py#L123-L136)).
 [Gotchas](#gotchas) explains how the limits were found:
 
 | Step | Limit | Holds |
 |---|---|---|
 | 1 load_labels | 3 GiB, 2 CPU | `local[2]` Spark, 2g driver |
 | 2 get_training_data | 6 GiB, 2 CPU | `local[2]` Spark (2g heap) + the 1.07M-row result in pandas |
-| 3 validate / 4 time_split | 4 GiB | the training set read with Spark (2g heap, deletion vectors) into pandas |
+| 3 validate / 4 time_split | 4 GiB | the training set read with Spark into pandas |
 | 5 train | 3 GiB + 2 executor pods of 1408 MiB | Spark driver (1g) + train/val in pandas; the executors are the XGBoost workers |
 | 6 evaluate | 3 GiB | val + test in pandas, 3 models scored |
 | 7 register | 2 GiB | test sample, MLflow upload |
 
+## Releases (CI/CD)
+
+The Jenkins job `training-pipeline` ([`ml/pipelines/Jenkinsfile`](../../ml/pipelines/Jenkinsfile)) builds the code
+image and releases the pipeline on every change to the ML code. The git short sha names everything in a release:
+
+| Stage | What it does |
+|---|---|
+| Unit tests | Runs the registry, training and pipeline tests in the ml image's test stage |
+| Build + push image | Pushes the public image `ghcr.io/cvinhnguyen/fraud-ml-train:<sha>`, which kind pulls without a secret |
+| Pipeline version | Compiles the pipeline on the `<sha>` image and uploads it as version `<sha>` |
+| Check version | Checks through the KFP API that every container uses the `<sha>` image |
+| Release to Airflow | Sets the Variable `train_release` to `{"pipeline_id", "version_id", "version", "image"}` |
+
+The daily drift DAG `drift_monitoring` starts a run when live data drifts or the model gets worse
+([drift.md](drift.md)). It runs the version in `train_release`. The Variable moves last, so a failed build leaves
+it alone. To roll back, set it to an older version's JSON from its Jenkins log.
+
+```bash
+docker exec airflow-scheduler airflow variables get train_release   # the version the drift DAG starts
+```
+
+Step 1 tags the MLflow run with `ml_image` and `kfp_run_id`, so every model traces back to its image and KFP run.
+
 ## Notebook run on 2026-10-20 (`label_as_of` 2026-10-15)
 
-The final run is MLflow run `9ae007ce`. It came after the live days were loaded, so its input tables are at later
-Delta versions with the same training-period rows: `label_transaction` v14, `feat_card_txn_stats_daily` v7,
-`dim_card` v15, `feat_card_auth_rt` v235, `feat_card_device` v103. It used 20 features and 7.5M mature labelled
-payments, 22,552 of them frauds.
+The final notebook run is MLflow run `9ae007ce`. It used 20 features and 7.5M mature labelled payments, 22,552 of
+them frauds.
 
 | Split | Window | Rows | Frauds | Fraud rate |
 |---|---|---:|---:|---:|
@@ -334,9 +259,8 @@ payments, 22,552 of them frauds.
 | val | 2026-02-17 .. 2026-04-17 | 470,985 | 1,429 | 0.30% |
 | test | 2026-06-17 .. 2026-08-15 | 470,772 | 1,426 | 0.30% |
 
-The point-in-time join of the 1,070,662 entity rows took 294 s (`local[2]`); every data check passed. XGBoost (2
-workers) trained in 56 s, stopping early at its best iteration 248. Step 5 saves both models (`ml/notebooks/models/`,
-gitignored), as the pipeline's `train` step does on S3:
+The point-in-time join of 1,070,662 entity rows took 294 s, and XGBoost (2 workers) trained in 56 s. Step 5 saves
+both models:
 
 ```text
 models/baseline_logreg.joblib  3 KB
@@ -353,9 +277,9 @@ reloaded booster gives the same scores: True
 | decline (`t_high` = 0.057): precision / recall | 0.72 / 0.90 | 0.66 / 0.64 |
 | share of payments declined / stepped up | 0.38% / 0.95% | 0.29% / 0.99% |
 
-ROC-AUC (0.9875 and 0.9861) and recall at 1% FPR (0.9137 and 0.9144) are almost equal. PR-AUC and the decline row
-show what matters to the bank. At its decline threshold XGBoost stops 90% of the frauds, and 7 of 10 of its declines
-are fraud; the baseline stops 64%.
+ROC-AUC and recall at 1% FPR are almost equal, so PR-AUC and the decline row decide. XGBoost stops 90% of the frauds
+with 7 of 10 declines correct, while the baseline stops 64%.
+
 XGBoost's decisions on the test period:
 
 | decision | legitimate | fraud |
@@ -364,29 +288,25 @@ XGBoost's decisions on the test period:
 | step_up (OTP) | 4,459 | 26 |
 | decline | 507 | 1,277 |
 
-The notebook logs an MLflow run (experiment `card_fraud`) and registers nothing; registering is the pipeline's step 7.
+The notebook registers nothing; only the pipeline does.
 
 ### Reproducible booster
 
-Earlier runs on the same rows and parameters disagreed: PR-AUC 0.807, 0.827 and 0.853, best iteration 14 in one run
-and 96 in another. The join returns rows in no fixed order, `fit_xgboost` cut the 2 workers' shards in that order,
-and `subsample = 0.8` draws by position inside a worker, so another order meant other trees and another early stop
-on the noisy validation curve. On a synthetic set, 20,000 rows in two orders gave best iteration 93 vs 28. `fit_xgboost` now sorts by `transaction_id` before its seeded shuffle: the run above, executed
-twice, wrote the same `xgboost.json` byte for byte (sha1 `ad71740e`), with the same thresholds, metrics and decision
-table.
+Earlier runs on the same rows disagreed, with PR-AUC from 0.807 to 0.853, because the join returns rows in no fixed
+order and `subsample = 0.8` draws by position inside a worker. `fit_xgboost` now sorts by `transaction_id` before its
+seeded shuffle, and the run above, executed twice, wrote the same `xgboost.json` (sha1 `ad71740e`).
 
 ## Pipeline run on 2026-10-19 (KFP run `40045db3`, MLflow run `b44bee95`)
 
-Same `label_as_of` as the notebook, so the same training-period rows (input versions in the MLflow params
-`data_version.*`). The run took 16 minutes end to end:
+This run used the same `label_as_of` as the notebook and took 16 minutes end to end:
 
 | Step | Pod time | Result |
 |---|---:|---|
 | 1 load_labels | 2 min 23 s | 128,905 / 470,985 / 470,772 entity rows (train / val / test) |
-| 2 get_training_data | 7 min 37 s | training set `training_set_fraud_model_v1` version 0, 1,070,662 rows |
+| 2 get_training_data | 7 min 37 s | training set version 0, 1,070,662 rows |
 | 3 validate_data | 22 s | 0 failed checks |
-| 4 time_split | 15 s | 3 parquet files, windows and gaps checked |
-| 5 train | 1 min 23 s | driver pod + executor pods `train-xgboost-exec-1/2` (the 2 XGBoost workers); best iteration 14 |
+| 4 time_split | 15 s | 3 parquet files |
+| 5 train | 1 min 23 s | driver pod + 2 executor pods (the XGBoost workers); best iteration 14 |
 | 6 evaluate | 30 s | `passed = True` (no production model yet) |
 | 7 register | 19 s | `card_fraud_xgb` version 1, aliases `challenger` and `production` (first run) |
 
@@ -404,9 +324,8 @@ Same `label_as_of` as the notebook, so the same training-period rows (input vers
 | step_up (OTP) | 4,391 | 49 |
 | decline | 485 | 1,255 |
 
-Top features by gain: `is_otp`, `is_new_device`, `ecom_ratio_90d`, `days_since_card_issue`, `distinct_merchants_30d`.
-
-Distributed training, from the `train` pod's log and the cluster:
+The top features by gain are `is_otp`, `is_new_device`, `ecom_ratio_90d`, `days_since_card_issue` and
+`distinct_merchants_30d`. The `train` pod's log and the cluster show the two XGBoost workers:
 
 ```text
 [KFP Executor 2026-10-19 20:07:38,495 INFO]: Running xgboost-3.2.0 on 2 workers with ...
@@ -417,8 +336,8 @@ train-xgboost-exec-1   1/1   Running   0     6s
 train-xgboost-exec-2   1/1   Running   0     4s
 ```
 
-This run and the evening runs of 2026-10-19 each wrote one training-set version. A model that did not pass was then
-not registered; the current code registers a run like `ce0b680c` as a version tagged `passed=False` without an alias:
+The evening runs of the same day came before the always-register step, so `ce0b680c`, which did not pass, has no
+version:
 
 | Run | `label_as_of` | Evaluation result | Registered |
 |---|---|---|---|
@@ -427,65 +346,81 @@ not registered; the current code registers a run like `ce0b680c` as a version ta
 | `d290160e` | 2026-11-03 | 0.879 vs 0.846, recall 0.9316 >= 0.9301: passed | v2 `challenger` |
 | `dc392583` | 2026-11-04 | 0.873 vs 0.846: passed | v3 `challenger` |
 
-`production` stays on v1 until a person moves it ([Evaluation and promotion](#evaluation-and-promotion)):
+`production` stays on v1 until a person moves it:
 
 ![MLflow registry: card_fraud_xgb version 1 with aliases challenger and production, tags t_low / t_high / test PR-AUC](../images/mlflow_registry.png)
 
-The pipeline's MLflow run carries the KFP run id as a tag, so each run traces to the other:
+The pipeline's MLflow run carries the KFP run id as a tag:
 
 ![MLflow run of the pipeline: metrics, kfp_run_id tag, registered model](../images/mlflow_pipeline_run.png)
 
-Its parameters record the Delta version of every input table and of the training set it wrote
-(`training_set.version`), so `VERSION AS OF` rebuilds it exactly, plus the split windows, the training set path and
-the XGBoost parameters:
+Its parameters record the Delta version of every input table and of the training set (`training_set.version`):
 
 ![MLflow run parameters: data versions, split windows, training set path and version, XGBoost parameters](../images/mlflow_data_versions.png)
 
-The booster is reproducible for a given number of workers only since 2026-10-20
-([reproducible booster](#reproducible-booster)); these 2026-10-19 boosters depended on the join's row order.
+These boosters still depended on the join's row order ([reproducible booster](#reproducible-booster)).
 
 ## Pipeline run on 2026-11-12 (KFP run `c9e6a2bd`)
 
-This was the first end-to-end run with the always-register step and the 6 GiB limit, on 2 Spark workers
-(`label_as_of` 2026-11-08); its KFP graph shows all 7 steps green and the metrics artifact. `register` has no
-condition: it takes `passed` from `evaluate`. The new model gained 0.029 PR-AUC over
-production (0.8712 against 0.8424) but lost recall at 1% FPR (0.9265 against 0.9287), so version 4 got
-`passed=False` and no alias, and `challenger` and `production` stayed put:
+This first run with the always-register step (`label_as_of` 2026-11-08) shows all 7 steps green. The new model gained
+0.029 PR-AUC over production (0.8712 against 0.8424) but lost recall at 1% FPR (0.9265 against 0.9287), so version 4
+got `passed=False` and no alias:
 
 ![KFP run graph of 2026-11-12: load-labels, get-training-data, validate-data, time-split, train, evaluate and register all succeeded, register without a condition, metrics artifact](../images/kfp_run_graph.png)
 
-Five attempts failed that day before the 32-minute success; the list also shows the October runs, among them the
-failed `drift-retrain-2026-11-02`. The five attempts failed on an old label day, a DNS error at start-up, a second Spark worker that did
-not fit, and two OOMKills of step 2 at 5 GiB; [Gotchas](#gotchas) covers all but the DNS error:
+Five attempts failed that day before the 32-minute success: an old label day, a DNS error at start-up, a second Spark
+worker that did not fit, and two OOMKills of step 2 at 5 GiB. [Gotchas](#gotchas) covers all but the DNS error:
 
 ![KFP runs list of 2026-11-12: five failed train_fraud_model attempts, the successful run of 32 minutes, the October runs and the failed drift-retrain-2026-11-02](../images/kfp_runs.png)
 
+## Run it
+
+The notebook needs the `ml` profile. The pipeline needs kind with KFP and the code image on GitHub Container Registry
+([Releases](#releases-cicd)):
+
+```bash
+# notebook (compose profile ml; token = JUPYTER_TOKEN in infra/.env)
+docker compose -f infra/docker-compose.yaml --profile ml up -d notebook      # http://127.0.0.1:8899
+# pipeline (kind cluster with Kubeflow Pipelines: infra/k8s/up.sh + infra/k8s/platform.sh)
+kubectl -n kubeflow port-forward svc/ml-pipeline 8888:8888 &
+KFP_HOST=http://127.0.0.1:8888 python ml/pipelines/train_fraud_model.py --run --label-as-of 2026-11-08
+# label_as_of = day D: load_labels reads the gold.label_transaction version that the DP2 gold run wrote on D (or the
+# last one before D). Both tables keep 365 days of versions; before that fix a day older than 7 days failed with
+# DELTA_UNSUPPORTED_TIME_TRAVEL_BEYOND_DELETED_FILE_RETENTION_DURATION (see Gotchas).
+python ml/pipelines/train_fraud_model.py --compile    # only writes ml/pipelines/train_fraud_model.yaml (drift DAG fallback before any release)
+```
+
 ## Gotchas
 
-The first pipeline runs on kind:
-
-| Symptom | Cause | Fix |
-|---|---|---|
-| step 1: S3 `403 Forbidden` | in a pod the short name `seaweedfs` resolves to KFP standalone's own `seaweedfs` Service in `kubeflow` | compose network alias `lakehouse-s3` on the lakehouse SeaweedFS ([`infra/docker-compose.yaml` L111-L115](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/docker-compose.yaml#L111-L115)), used by every S3 endpoint |
-| step 1 crawled for 50+ min | `local[2]` Spark joining ~8M-row tables with 1 CPU / 2 GiB | step limits 2 CPU / 3 GiB, driver 2g |
-| step 2 `Pending: Insufficient memory` | without a request Kubernetes reserves the whole limit, and KFP's pods already request 3.5 of the node's 7.75 GiB | request 1 GiB, keep the limit (one run at a time fits) |
-| step 2 `OOMKilled` at 4.5 GiB | `spark.createDataFrame(pandas)` without Arrow pickles the 1.07M rows one by one | `spark.sql.execution.arrow.pyspark.enabled=true` in `fraud_ml.spark.session` ([`spark.py` L27-L28](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/spark.py#L27-L28)) |
-| step 2 thrashing at the limit (load 15, node swapping) | a 2g-heap JVM (2.9 GB RSS) + the pandas result (1.8 GB) under a 4.5 GiB limit | 2g heap and a 6 GiB limit ([`steps.py` L97-L99](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/steps.py#L97-L99)) |
-| step 3 `DeltaProtocolError: ... reader features: {'deletionVectors'}` | `deltalake` 0.25 (and 1.1.4) cannot read the table's deletion vectors | first deletion vectors off (the next row shows why that was wrong); final: the validate and split steps read with Spark |
-| without deletion vectors, MERGEs rewrote all 108 files when the windows moved 18 days, all 3 for a 1-day shift (15k of 1.07M rows changed) | copy-on-write rewrites every file with a matched or deleted row, which with a delete-by-source clause was every file in our tests, whatever the layout | deletion vectors back on + MERGE on id + `row_hash`, insert / delete-by-source only ([Features and data versioning](#features-and-data-versioning)); on a 20k-row test, 0 files removed instead of 10 |
-| evaluate: `Failed to download 1 chunk(s) for MLmodel` (only once a `production` model existed) | MLflow 3 presigns S3 URLs for its own endpoint `seaweedfs:8333`, in a kind pod KFP's SeaweedFS | `MLFLOW_S3_ENDPOINT_URL=http://lakehouse-s3:8333` on the MLflow server ([`infra/docker-compose.yaml` L676-L678](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/docker-compose.yaml#L676-L678)) |
-| step 2 `OOMKilled` at 5 GiB (2026-11-12, `label_as_of` 2026-11-08: step 2 succeeded in one run, which then failed at step 5, and was OOMKilled in two) | the peak sits right at 5 GiB | limit 6 GiB; the request stays 1 GiB, so scheduling is unchanged |
-| step 1 `DELTA_UNSUPPORTED_TIME_TRAVEL_BEYOND_DELETED_FILE_RETENTION_DURATION` for `label_as_of` 2026-10-15 | Delta refuses time travel past `deletedFileRetentionDuration` (7 days by default), though nothing vacuums the table: a model lost the trace to its labels after a week | `build_labels.py` and `fraud_ml.data.keep_history` set `deletedFileRetentionDuration` and `logRetentionDuration` to 365 days before their own commit; the 2026-10-15 labels (version 14, 7,999,526 rows) read again |
-| step 5 `BarrierJobSlotsNumberCheckFailed`, executor 2 `Insufficient memory` | the train step (1 GiB request), 2 executors (1408 MiB each) and KFP's requests overflow the 7.75 GiB node when other namespaces are up | scale Layer 3 down and drop KFP's visualization server; the default 2 workers then fit |
-
-For step 2, a 1500m heap worked once, then hit `OutOfMemoryError: Java heap space` in `toPandas` on the drift
-retrain, which had 0.35% more rows. Tuning to one run's peak was too tight, so the heap went back to 2g with a 5 GiB
-limit, later 6 GiB.
-
-The notebook never hit the memory ones (its container has no memory limit). Its first run failed with
-`KeyError: 'values'`: `xgboost.spark` builds its DMatrix per Arrow batch, which fails for a batch without training
-rows when the features are a list of columns, and `fit_xgboost` put train before validation. The rows are now
-shuffled (seeded) first.
+- Step 1 got S3 `403 Forbidden`: in a pod, `seaweedfs` resolves to KFP's own SeaweedFS Service. The network alias
+  `lakehouse-s3` names the lakehouse SeaweedFS
+  ([`infra/docker-compose.yaml` L111-L115](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/docker-compose.yaml#L111-L115)).
+- Step 1 crawled for 50+ min with `local[2]` Spark on 1 CPU / 2 GiB; it now has 2 CPU / 3 GiB and a 2g driver.
+- Step 2 stayed `Pending: Insufficient memory`, because without a request Kubernetes reserves the whole limit; it
+  requests 1 GiB and keeps the limit.
+- Step 2 was `OOMKilled` at 4.5 GiB, because `spark.createDataFrame(pandas)` without Arrow pickles each row; the fix
+  is `spark.sql.execution.arrow.pyspark.enabled=true`
+  ([`spark.py` L27-L28](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/spark.py#L27-L28)).
+- Step 2 thrashed at a 4.5 GiB limit (a 2g-heap JVM at 2.9 GB RSS plus the 1.8 GB pandas result) and was `OOMKilled`
+  at a 5 GiB limit on 2026-11-12, because its peak sits right at 5 GiB. It now has a 6 GiB limit and a 1 GiB request
+  ([`steps.py` L97-L99](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/steps.py#L97-L99));
+  the heap stays at 2g because 1500m hit `OutOfMemoryError: Java heap space` on a run with 0.35% more rows.
+- Step 3 failed with `DeltaProtocolError: ... reader features: {'deletionVectors'}`, because `deltalake` cannot read
+  deletion vectors; the validate and split steps read with Spark.
+- Without deletion vectors, MERGEs rewrote every file with a matched or deleted row (copy-on-write), all 108 when the
+  windows moved 18 days. Deletion vectors and the match on id + `row_hash` fixed it
+  ([Features and data versioning](#features-and-data-versioning)).
+- Evaluate failed with `Failed to download 1 chunk(s) for MLmodel`: MLflow 3 presigns URLs for `seaweedfs:8333`,
+  which in a kind pod is KFP's SeaweedFS. The fix is `MLFLOW_S3_ENDPOINT_URL=http://lakehouse-s3:8333`
+  ([`infra/docker-compose.yaml` L676-L678](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/docker-compose.yaml#L676-L678)).
+- Step 1 failed with `DELTA_UNSUPPORTED_TIME_TRAVEL_BEYOND_DELETED_FILE_RETENTION_DURATION` for an old
+  `label_as_of`: Delta refuses time travel past `deletedFileRetentionDuration` (7 days by default). `build_labels.py`
+  and `fraud_ml.data.keep_history` set it and `logRetentionDuration` to 365 days.
+- Step 5 failed with `BarrierJobSlotsNumberCheckFailed` and executor 2 with `Insufficient memory`, because the train
+  step, 2 executors and KFP's requests overflow the node when other namespaces are up. Scale Layer 3 down and drop
+  KFP's visualization server.
+- The notebook's first run failed with `KeyError: 'values'`, because `xgboost.spark` fails on an Arrow batch without
+  training rows; the rows are now shuffled first.
 
 ## Limits
 

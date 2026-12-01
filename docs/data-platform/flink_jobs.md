@@ -1,162 +1,75 @@
 # Flink jobs
 
-The Flink jobs are the streaming half of Layer 1 (data platform): they read card payments (authorizations) and app
+**Status:** done with limits; three jobs always on in the Flink session cluster (compose profile `stream`), upgraded
+by Jenkins; last dated measurement: the `rt_features` live run of 2026-10-25.
+
+The Flink jobs are the streaming half of Layer 1 (the data platform): they read card payments (authorizations) and app
 events from Kafka as they happen. A fraud model approving a payment in milliseconds needs the card's last 10 minutes
-as well as its history up to last night. Replay jobs show four stream problems and their fixes. Offline POS
-(point-of-sale) terminals send payments up to 30 minutes late, network retries send duplicates, app events arrive out
-of order, and one city is most of the traffic (a hot key).
+as well as its history up to last night, so three always-on jobs compute realtime card features for Feast and land
+every raw payment for bronze. Replay jobs fix four stream problems: late payments from offline POS (point-of-sale)
+terminals, where dropped events fell from 483 to 0; duplicates, where overcounted windows fell from 301 to 0;
+out-of-order app events, where takeovers caught rose from 70.1% to 100%; and a hot key, one city with most of the
+traffic. Two-phase salting cut the hot-key replay from 71.4 s to 50.7 s and kept Kafka lag at 0 at 16,000 events/s.
 
-| | |
-|---|---|
-| Code | [`pipelines/flink/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/edbe2a6/pipelines/flink), [`infra/flink/Dockerfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/flink/Dockerfile), [`infra/docker-compose.yaml` L319-L361](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/docker-compose.yaml#L319-L361) |
-| Runs on | compose profile `stream`: Flink 2.2.1 session cluster, 1 JobManager and 1 TaskManager with 6 slots; UI http://127.0.0.1:8088 |
-| Reads | Kafka `card_authorizations`; the replay topics `card_auth_replay` and `app_events_replay` |
-| Writes | Kafka `auth_counts_<mode>`, `auth_late_<mode>`, `card_features_rt`, `card_device_seen`, `ato_alerts_<order>`, `ato_alerts_cep`, `unit_counts_<mode>`, `unit_late_<mode>`; JSON lines under `s3://lakehouse/landing/card_authorizations/` |
-| Related | [novel_flink_cep.md](novel_flink_cep.md), [feature_store.md](../ml-platform/feature_store.md) |
+Code: [`pipelines/flink/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/edbe2a6/pipelines/flink) · [`infra/flink/Dockerfile`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/flink/Dockerfile) · [`infra/docker-compose.yaml` L319-L361](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/docker-compose.yaml#L319-L361)
 
-## Where it fits
+`rt_features.py` running live on 2026-10-25: after 1 min 45 s it had read 18,668 records, and 17,805 had reached the
+feature step.
 
-- Three jobs run always on, and Jenkins upgrades them ([Releases](#releases-cicd)). `rt_features.py` and
-  `device_seen.py` feed the Feast push jobs `push-online` and `push-offline` ([feature_store.md](../ml-platform/feature_store.md)).
-- The third, `raw_landing.py`, writes files under `landing/` that DP1 (data pipeline: ingest to bronze) loads nightly
-  into `bronze.raw_card_authorizations` ([spark_jobs.md](spark_jobs.md)).
-- The other jobs run on replays, from baseline to fix. The Flink SQL account takeover job is one of Layer 1's two
-  novel ideas ([novel_flink_cep.md](novel_flink_cep.md)).
-- This is the streaming row of Layer 1 in [architecture.md](../architecture.md#layer-1-the-data-platform-top-band),
-  and the arrows R3 to R5 in [architecture.md, numbered arrows](../architecture.md#numbered-arrows).
-
-## How it works
-
-1. The producer replays the generated payments and app events into Kafka with the event time as the message
-   timestamp, so every job works in event time ([Event time](#event-time)).
-2. `rt_features.py` computes four per-card features over 10 minutes and 1 hour as each payment arrives, and
-   `device_seen.py` notes a card's first use of a device. Push jobs copy both into the Feast online store, which the
-   Scoring API reads, and the offline store, which training reads ([Realtime features](#realtime-features)).
-3. `raw_landing.py` copies every raw payment, duplicates and late events included, to the lakehouse landing zone, so
-   DP1 can load the stream's history into bronze ([Raw events to bronze](#raw-events-to-bronze)).
-4. Each streaming problem has a job with a baseline and a fixed mode: late events and duplicates (`auth_windows.py`),
-   out-of-order app events (`ato_sequence.py`) and the hot key (`hot_key.py`). `ato_cep.py`, the Flink CEP (complex
-   event processing) job of the novel idea, matches the same takeover patterns, and a check script measures each job
-   against pandas ([What each optimization changed](#what-each-optimization-changed)).
-5. Each always-on job checkpoints every 10 s to the lakehouse and commits its Kafka offsets with each checkpoint, so
-   a restart resumes where it stopped ([Live: the job stays RUNNING](#live-the-job-stays-running)).
-
-## Run it
-
-From the repo root, with the source data generated (the checks read its Parquet files):
-
-```bash
-docker compose -f infra/docker-compose.yaml --profile core --profile stream up -d --build
-python pipelines/flink/check_windows.py --replay-from "2026-06-01 00:00" --limit 20000     # late events + duplicates
-python pipelines/flink/check_features.py --replay-from "2025-03-01 00:00" --limit 100000   # realtime features
-python pipelines/flink/check_ato.py --replay-from "2024-03-01 00:00" --limit 150000        # out-of-order sessions
-python pipelines/flink/check_ato_cep.py --replay-from "2026-03-01 00:00" --limit 300000    # takeover patterns, Flink CEP
-python pipelines/flink/check_hot_key.py --replay-from "2025-01-01 00:00" --limit 1000000   # hot key, parallelism 4
-
-# the three always-on jobs, unbounded (-d returns once the job is submitted)
-docker exec flink-jobmanager flink run -d -py /opt/flink/jobs/rt_features.py --topic card_authorizations --live
-docker exec flink-jobmanager flink run -d -py /opt/flink/jobs/device_seen.py --topic card_authorizations --live
-docker exec flink-jobmanager flink run -d -py /opt/flink/jobs/raw_landing.py --topic card_authorizations --live
-```
-
-Each `check_*.py` replays a fixed slice of the stream into a replay topic, runs the job bounded (earliest to latest offset) and compares
-the output topic with pandas. The live jobs
-take 3 of the 6 slots (parallelism 1 each); `check_hot_key.py` needs 4, so cancel `raw_landing` first
-([Gotchas](#gotchas)).
-
-## Releases (CI/CD)
-
-The Jenkins job `flink-jobs` ([`pipelines/flink/Jenkinsfile`](../../pipelines/flink/Jenkinsfile)) runs on every
-change under `pipelines/flink/`: it lints the jobs (`ruff check --select E9,F`) and imports each in the Flink image.
-The `check_*.py` scripts stay manual, since they reset topics and need the Parquet files.
-
-When `rt_features.py`, `device_seen.py` or `raw_landing.py` changes, Jenkins upgrades that job if it runs live (RUNNING,
-with checkpoints on). It leaves alone stopped jobs, bounded runs by hand and `raw_landing.py` backfills, which
-checkpoint but keep Flink's default job name. The upgrade:
-
-1. copies the commit's job files into both Flink containers at `/tmp/release/<sha>/`
-2. stops the job with a savepoint in `s3://lakehouse/flink/savepoints`
-3. submits the new code from that savepoint, with `--release <sha>`: the job is named `<job> <sha>`, such as
-   `rt_features <sha>`
-4. waits up to 3 minutes for the new job to run, restore the savepoint and complete a checkpoint
-
-If step 4 fails, or the build fails or is aborted while a job is stopped, Jenkins cancels the new job. It then
-resubmits the old code from the same savepoint, which keeps the state: the dedup and 1-hour windows of
-`rt_features`, the Kafka offsets and open files of `raw_landing`. The version shows in the job name (Flink UI,
-`flink list`); a job started by hand without `--release` keeps the plain name.
-
-A new version that adds or removes an operator cannot restore the savepoint, so Jenkins falls back to the old code
-([Limits](#limits)). The new code then needs a restart by hand without the savepoint. To restart a job by hand, for
-that or when the Jenkins log says `ROLLBACK FAILED`, cancel it if it still runs (`flink list`, then
-`flink cancel <job id>`) and submit the release you want:
-`docker exec flink-jobmanager flink run -d -py /tmp/release/<sha>/<job>.py --topic card_authorizations --live --release <sha>`.
-Add `-s <savepoint>` before `-py` to keep the state of a savepoint the log names. `raw_landing.py --live` loses
-nothing without one: it resumes from the offsets committed with its last checkpoint, along with its files.
+![rt_features live: RUNNING, STREAMING, 18,668 records read after 1 min 45 s, 17,805 reach the feature step, no vertex backpressured](../images/flink_rt_features_live_overview.png)
 
 ## Jobs
 
-The image adds PyFlink 2.2.1 and the Kafka connector 5.0.0-2.2 to Flink 2.2.1
+The jobs are the streaming row of [Layer 1](../architecture.md#layer-1-the-data-platform-top-band) in the overview
+and arrows R3 to R5 of the [numbered arrows](../architecture.md#numbered-arrows). They run on a Flink 2.2.1 session
+cluster with 1 JobManager and 1 TaskManager of 6 slots (UI http://127.0.0.1:8088). The image adds PyFlink 2.2.1 and
+the Kafka connector 5.0.0-2.2
 ([`infra/flink/Dockerfile` L4-L21](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/flink/Dockerfile#L4-L21)).
-Most jobs use the PyFlink DataStream API; `ato_cep.py` and `raw_landing.py` use Flink SQL. The jobs in
-[`pipelines/flink/`](https://github.com/cvinhnguyen/card-fraud-platform/tree/edbe2a6/pipelines/flink)
-are mounted at `/opt/flink/jobs`
-([`infra/docker-compose.yaml` L350-L352](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/docker-compose.yaml#L350-L352)).
-
-- Bounded jobs stop at the offset that was latest at start and end FINISHED (dedup screenshot below), so their
-  output can be compared with pandas row by row.
-- `--live` jobs stay RUNNING until cancelled: `rt_features.py --live`, `device_seen.py --live` and
-  `raw_landing.py --live` read `card_authorizations` from their committed offsets
-  ([`rt_features` running](#live-the-job-stays-running)); `hot_key.py --live` is fed at a fixed rate
-  ([At a fixed input rate](#at-a-fixed-input-rate-live-mode)).
+Bounded jobs stop at the offset that was latest when they started, so their output can be compared with pandas.
 
 | Job | What it computes, and for whom | Input | Output | Runs |
 |---|---|---|---|---|
-| `auth_windows.py --mode baseline\|lateness\|dedup` | authorizations per card window despite late POS events and duplicates | `card_auth_replay` | `auth_counts_<mode>`, late events `auth_late_<mode>` | replay check |
-| `rt_features.py` | the realtime card features (counts and sums over 10 minutes and 1 hour), for the Scoring API through Feast | `card_auth_replay`; live: `card_authorizations` | `card_features_rt` (feature view `card_auth_realtime`) | replay check; `--live` always on |
-| `device_seen.py` | the first time a card is used from a device, the strongest realtime fraud signal | `card_authorizations` (backfill, or live) | `card_device_seen` (feature view `card_device`) | backfill; `--live` always on |
-| `ato_sequence.py --order arrival\|event` | account takeover sequences in app events, with a hand-written state machine; out-of-order events sorted by event time | `app_events_replay` | `ato_alerts_<order>` | replay check |
-| `ato_cep.py` (Flink SQL, MATCH_RECOGNIZE; [novel_flink_cep.md](novel_flink_cep.md)) | the same takeover patterns written as SQL row patterns | `app_events_replay` | `ato_alerts_cep` | replay check |
+| `auth_windows.py --mode baseline\|lateness\|dedup` | authorizations per card window despite late events and duplicates | `card_auth_replay` | `auth_counts_<mode>`, late events `auth_late_<mode>` | replay check |
+| `rt_features.py` | realtime card features (counts and sums over 10 minutes and 1 hour) for the Scoring API through Feast | `card_auth_replay`; live: `card_authorizations` | `card_features_rt` (feature view `card_auth_realtime`) | replay check; `--live` always on |
+| `device_seen.py` | a card's first use of a device, the strongest realtime fraud signal | `card_authorizations` (backfill, or live) | `card_device_seen` (feature view `card_device`) | backfill; `--live` always on |
+| `ato_sequence.py --order arrival\|event` | account takeover sequences, with a hand-written state machine | `app_events_replay` | `ato_alerts_<order>` | replay check |
+| `ato_cep.py` (Flink SQL, MATCH_RECOGNIZE; [novel_flink_cep.md](novel_flink_cep.md)) | the same takeover patterns as SQL row patterns | `app_events_replay` | `ato_alerts_cep` | replay check |
 | `hot_key.py --mode hot\|two_phase [--live]` (parallelism 4) | authorizations per unit when one unit (Ho Chi Minh) is most of the traffic | `card_auth_replay` | `unit_counts_<mode>` | replay check; `--live` at a fixed rate |
-| `raw_landing.py` (Flink SQL) | every raw payment as a file, for bronze | `card_authorizations` | `s3://lakehouse/landing/card_authorizations/auth_date=*/` | `--live` always on; backfill by hand: the whole topic, or from a Kafka time (`--from-ms`), then it stops |
+| `raw_landing.py` (Flink SQL) | every raw payment as a file, for bronze | `card_authorizations` | `s3://lakehouse/landing/card_authorizations/auth_date=*/` | `--live` always on; backfill by hand (whole topic, or from `--from-ms`) |
 
 ## What each optimization changed
 
+Each replay job runs a baseline and a fix. The hot key is a load problem, read in the Flink UI; the others are
+correctness problems, checked with pandas.
+
 | Problem | Job | Metric | Before (baseline) | After (fix) |
 |---|---|---|---|---|
-| Late events: offline POS terminals send 5 to 30 min late | `auth_windows.py` | late events dropped from their window; card windows exact | 483 dropped; 96.08% | `allowed_lateness(30 min)` + side output: 0 dropped; 98.47%; replay 305 s -> 348 s |
+| Late events: offline POS terminals send 5 to 30 min late | `auth_windows.py` | late events dropped; card windows exact | 483 dropped; 96.08% | `allowed_lateness(30 min)` + side output: 0 dropped; 98.47%; 305 s -> 348 s |
 | Duplicates: network retries resend the same `auth_id` | `auth_windows.py` | card windows overcounted; exact | 301 overcounted; 98.47% (`lateness` mode) | dedup on `auth_id` before the window: 0; 100.00% |
 | Out-of-order app events within a session | `ato_sequence.py` | account takeovers caught | 461 / 658 (70.1%) in arrival order | 658 / 658 (100%) in event-time order, +30 s per alert |
-| Hot key: Ho Chi Minh is 60% of the authorizations | `hot_key.py`, parallelism 4 | replay: job time; records on the busiest counting subtask; Flink UI data skew and backpressure. Live at 16,000 events/s: records/s processed, Kafka lag, BackPressure status | 71.4 s; 84%; skew 100%, upstream backpressured 88%. Live: about 13,300/s, lag grows, HIGH | two-phase salting: 50.7 s (about 14,000 -> 19,700 records/s); 33%; skew 28%, upstream 48%. Live: 16,000/s, lag 0, OK |
-
-The hot key is a load problem, measured by backpressure and busy time
-([Flink UI before and after](#flink-ui-before-and-after), [At a fixed input rate](#at-a-fixed-input-rate-live-mode)).
-The others are correctness problems, measured against pandas. In the Flink UI they show in the records per operator
-and in the `late events` sink metric: 443 before, 0 after, at about the same replay point
-([In the Flink UI: late events before and after](#in-the-flink-ui-late-events-before-and-after)).
-
-## Event time
-
-The producer sets each Kafka message timestamp to the event time (`auth_ts`, `event_ts`), as a card network or app
-would
-([`generator/producer.py` L43-L56](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/generator/producer.py#L43-L56)).
-The jobs use `WatermarkStrategy.for_bounded_out_of_orderness(...)` without a timestamp assigner, so watermarks
-(Flink's running estimate of how far event time has got) are generated inside the Kafka source
-([`auth_windows.py` L109-L111](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/auth_windows.py#L109-L111)).
+| Hot key: Ho Chi Minh is 60% of the authorizations | `hot_key.py`, parallelism 4 | replay: job time, busiest subtask, skew, backpressure; live at 16,000 events/s: records/s, lag | 71.4 s; 84%; skew 100%; 88%. Live: about 13,300/s, lag grows | two-phase salting: 50.7 s; 33%; skew 28%; 48%. Live: 16,000/s, lag 0 |
 
 ## Late events and duplicates
 
+The producer replays the generated payments and app events into Kafka with the event time as the message timestamp,
+as a card network or app would
+([`generator/producer.py` L43-L56](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/generator/producer.py#L43-L56)).
+The jobs use `WatermarkStrategy.for_bounded_out_of_orderness(...)` without a timestamp assigner, so the Kafka source
+generates the watermarks, Flink's estimate of how far event time has got
+([`auth_windows.py` L109-L111](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/auth_windows.py#L109-L111)).
+
 [`pipelines/flink/auth_windows.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/auth_windows.py)
-counts authorizations per card per 5-minute tumbling window (fixed, back-to-back windows that do not overlap), with a
-watermark of 5 s (normal network delay is at most 2 s). Each mode adds one fix:
+counts authorizations per card per 5-minute tumbling window (fixed windows that do not overlap), with a 5 s
+watermark. Each mode adds one fix:
 
 | Mode | Behavior |
 |---|---|
-| `baseline` | Late events miss their window (here they go to a side output, so they can be counted); retries are counted twice. |
-| `lateness` | Allowed lateness keeps each window's state 30 minutes past the watermark: the window fires on time and again for each late event, so results are early and complete. A 30-minute watermark delay would hold every result back 30 minutes. |
-| `dedup` | A flag per `auth_id`, kept 1 hour (retries come 1 to 10 s later), passes only the first copy, before any count ([`auth_windows.py` L43-L56](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/auth_windows.py#L43-L56)). |
+| `baseline` | Late events miss their window and go to a side output, where they are counted. Retries count twice. |
+| `lateness` | Allowed lateness keeps each window's state 30 minutes past the watermark, so the window fires on time and again for each late event. |
+| `dedup` | A flag per `auth_id`, kept 1 hour, passes only the first copy before any count ([`auth_windows.py` L43-L56](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/auth_windows.py#L43-L56)). |
 
-The modes in the job
-([`auth_windows.py` L118-L131](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/auth_windows.py#L118-L131)):
+The job switches modes in
+[`auth_windows.py` L118-L131](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/auth_windows.py#L118-L131):
 
 ```python
 events = env.from_source(source, wm, f"kafka {TOPIC}").map(parse, output_type=EVENT)
@@ -175,69 +88,61 @@ counts.sink_to(sink(f"auth_counts_{mode}")).name("counts")
  .sink_to(sink(f"auth_late_{mode}")).name("late events"))
 ```
 
-Replay: 20,000 authorizations from 2026-06-01, of which 301 are network-retry duplicates and 485 arrive 5 to 30
-minutes late (offline POS terminals); 19,696 card windows.
+The replay has 20,000 authorizations from 2026-06-01, with 301 network-retry duplicates and 485 events 5 to 30
+minutes late.
 
 | Mode | What it adds | Late events dropped | Card windows exact | Overcounted | Undercounted |
 |---|---|---:|---:|---:|---:|
 | `baseline` | watermark 5 s | 483 (to side output) | 96.08% | 295 | 477 |
 | `lateness` | `allowed_lateness(30 min)` + side output | 0 | 98.47% | 301 | 0 |
-| `dedup` | keyed state on `auth_id`, kept 1 h (state TTL, time to live), before the window | 0 | 100.00% | 0 | 0 |
+| `dedup` | keyed state on `auth_id`, kept 1 h (state TTL, time to live) | 0 | 100.00% | 0 | 0 |
 
-The `dedup` job's records per operator: 20,000 events in, 19,699 after dedup, 19,696 windows:
+Allowed lateness costs time, 348 s against 305 s for the baseline, because each window keeps its state 30 minutes
+longer and fires again per late event. The `dedup` job reads 20,000 events, keeps 19,699 after dedup and emits 19,696
+windows:
 
 ![auth_windows dedup job: 20,000 events in, 19,699 after dedup, 19,696 windows](../images/flink_auth_windows_dedup.png)
 
 ### In the Flink UI: late events before and after
 
-The window vertex chains two Kafka sinks, `counts` and `late events` (the side output); its Metrics tab shows
-`late_events__Writer.numRecordsIn`, the events that arrived after the watermark closed their window. Flink shows
-metrics only while a job runs, so the screenshots caught about 18,700 (`baseline`) and 19,300 (`lateness`) of the
-20,000 events (Records Received); at the end the check script counts 483 and 0.
-
-Before, `baseline` (watermark 5 s only): 443 late events after 18,726 events:
+The window vertex's Metrics tab counts the events that arrived after the watermark closed their window. Flink shows
+metrics only while a job runs, so the screenshots stop short of the 20,000 events. Before, `baseline` shows 443 late
+events after 18,726 events:
 
 ![auth_windows baseline, Metrics tab of the window vertex: late_events__Writer.numRecordsIn = 443 after 18,726 events](../images/flink_auth_windows_baseline_late.png)
 
-After, `lateness` (`allowed_lateness(30 min)`): 0 late events after 19,334 events, which now update their windows:
+After, `lateness` shows 0 after 19,334 events, as late events now update their windows:
 
 ![auth_windows lateness, Metrics tab of the window vertex: late_events__Writer.numRecordsIn = 0 after 19,334 events](../images/flink_auth_windows_lateness_late.png)
 
-Allowed lateness costs time: 348 s against 305 s for the baseline (re-run on 2026-10-22, same results), as each
-window keeps its state 30 minutes longer and fires again per late event. Both runs show the window vertex busy 100%,
-backpressured 0% ([Limits](#limits)).
-
 ### What it took to see the late events in a replay
 
-The first runs reported 0 late events. Three replay effects hid them:
+Three replay effects hid the late events at first. Live traffic has none of them, because partitions advance with the
+wall clock.
 
-1. PyFlink 2.2 ignores a Python `TimestampAssigner` passed to `from_source`, so windows used the Kafka timestamp (then
-   the send time) and every event landed in the current 5 minutes. Fix: event time as the Kafka timestamp.
-2. The default 200 ms watermark interval spans hours of event time in a replay, so a 30-minute-late event still
-   arrived "before" the watermark; the Python map's 1,000-event bundles also let the source run ahead. Fix: watermark every 10 ms and a Python bundle size of 1
-   ([`auth_windows.py` L98-L103](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/auth_windows.py#L98-L103)).
-3. The watermark is the minimum over Kafka partitions, and the 6 partitions were read at very different speeds. A
-   debug job saw it at `Long.MIN_VALUE` for the first 30,000 events, then days behind, so few events looked late (206
-   of 1,218 in a 50,000-event replay). The production fix is watermark alignment: `with_watermark_alignment` pauses
-   partitions that run ahead. On a bounded source it failed with
-   `IllegalStateException: No current assignment for partition card_authorizations-5` once a partition finished.
-   Fix for the demo: a replay topic with 1 partition and parallelism 1.
-
-Live traffic has none of these effects: partitions advance with the wall clock, and 200 ms covers a few events.
+- PyFlink 2.2 ignores a Python `TimestampAssigner`, so windows used the Kafka send time. The fix makes the event
+  time the Kafka timestamp.
+- The default 200 ms watermark interval spans hours of event time in a replay, and 1,000-event Python bundles let
+  the source run ahead. The fix is a 10 ms interval and a bundle size of 1
+  ([`auth_windows.py` L98-L103](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/auth_windows.py#L98-L103)).
+- The watermark is the minimum over the 6 Kafka partitions, read at very different speeds. Watermark alignment
+  fixes this in production but fails on a bounded source
+  (`IllegalStateException: No current assignment for partition card_authorizations-5`), so the demo replays a topic
+  with 1 partition at parallelism 1.
 
 ## Realtime features
 
 [`pipelines/flink/rt_features.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/rt_features.py)
-emits one feature row per authorization on arrival, over the same card's earlier authorizations: `auth_count_10m`,
-`amount_sum_1h`, `distinct_merchants_1h`, `distinct_units_1h`. It is a `KeyedProcessFunction` per card holding the
+emits one feature row per authorization on arrival, over the card's earlier authorizations: `auth_count_10m`,
+`amount_sum_1h`, `distinct_merchants_1h`, `distinct_units_1h`. It is a `KeyedProcessFunction` per card that holds the
 last 90 minutes in state
 ([`rt_features.py` L64-L91](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/rt_features.py#L64-L91)),
-since a window reports only when it closes and scoring needs the features of the payment now. Duplicates are dropped
-first. Locations map to the 34 units (the provinces after the reorganization) through the 63-row mapping, loaded once.
-A broadcast stream would be needed only if the mapping changed at runtime.
+because a window reports only when it closes. Duplicates are dropped first, and locations map to the 34 units (the
+provinces after the reorganization) through a 63-row mapping. Push jobs copy the output of `rt_features.py` and
+`device_seen.py` into the Feast online and offline stores ([feature_store.md](../ml-platform/feature_store.md)).
 
-Replay: 100,000 authorizations from 2025-03-01 (before the reorganization: 20% of location strings are old province names); 98,529 unique,
-one feature row each.
+The replay has 100,000 authorizations from 2025-03-01, before the reorganization, so 20% of location strings are old
+province names.
 
 | Feature | Rows equal to the pandas recomputation |
 |---|---:|
@@ -248,113 +153,53 @@ one feature row each.
 | by raw location name | 122 |
 | by unit (what the job emits as `distinct_units_1h`) | 14 |
 
-108 of the 122 would be "impossible travel" alerts caused only by old and new names of the same place (for example
-"Binh Duong" and "Ho Chi Minh").
+Of the 122, 108 would be false "impossible travel" alerts caused only by old and new names of the same place.
 
 ### Live: the job stays RUNNING
 
-In the platform, `rt_features.py --topic card_authorizations --live` resumes from the committed offsets of group
-`rt_features` and runs until cancelled, feeding the Feast push jobs ([feature_store.md](../ml-platform/feature_store.md)).
-It checkpoints every 10 s to `s3://lakehouse/flink/checkpoints` with the Kafka offsets
-([`rt_features.py` L108-L113](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/rt_features.py#L108-L113);
-storage in [`infra/docker-compose.yaml` L344-L345](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/docker-compose.yaml#L344-L345)).
-
-For the screenshots (2026-10-25) the job read the replay topic, which `producer.py --speed 200 --target card_auth_replay`
-fed at 200 events/s, so `card_authorizations` stayed untouched. To keep the Feast stores clean too, the push jobs
-were stopped. Their groups (`feast_push_online`, `feast_push_offline`, at lag 0 before) were then moved past the
-test's 29,247 feature rows in `card_features_rt`.
-
-After 1 min 45 s the job is RUNNING and STREAMING: 18,668 records read, 17,805 reach the feature step, no vertex
-backpressured. The Checkpoints tab lists 9 completed checkpoints, the latest 2.01 MB:
-
-![rt_features live: RUNNING, STREAMING, 18,668 records read after 1 min 45 s, 17,805 reach the feature step, no vertex backpressured](../images/flink_rt_features_live_overview.png)
+In the platform, `rt_features.py --live` resumes from the committed offsets of group `rt_features` and runs until
+cancelled. Like the other two always-on jobs, it checkpoints every 10 s and commits its Kafka offsets with each
+checkpoint, so a restart resumes where it stopped; its checkpoints go to `s3://lakehouse/flink/checkpoints`
+([`rt_features.py` L108-L113](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/rt_features.py#L108-L113)).
+For the screenshots (2026-10-25), it read the replay topic at 200 events/s; by 1 min 45 s, 9 checkpoints had
+completed:
 
 ![Checkpoints tab of the running job: 9 completed, the latest 2.01 MB at s3://lakehouse/flink/checkpoints](../images/flink_rt_features_live_checkpoints.png)
 
-At cancel, 15 of its 16 checkpoints had completed. The group's lag on the replay topic stayed around one checkpoint
-interval of events (2,405 at 200 events/s), and 0 on `card_authorizations`:
+The group's lag stayed around one checkpoint interval of events (2,405):
 
 ![Git Bash: three feature rows just written to card_features_rt, and group rt_features with lag 2,405 on card_auth_replay and 0 on card_authorizations](../images/rt_features_live_term.png)
 
 ## Out-of-order app events
 
 [`pipelines/flink/ato_sequence.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/ato_sequence.py)
-looks for the `new_device` account takeover pattern: `password_reset`, then `add_payee`, then `transfer`, within 10
-minutes in one session. 15% of app events reach Kafka after the session's next event (1 to 20 s, parallel uploads).
-Two orders:
+looks for the `new_device` account takeover pattern: `password_reset`, `add_payee`, then `transfer` within 10 minutes
+in one session. 15% of app events reach Kafka 1 to 20 s late, after the session's next event.
 
 | Order | How events reach the state machine |
 |---|---|
 | `arrival` | a state machine per session ([`ato_sequence.py` L53-L65](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/ato_sequence.py#L53-L65)), fed in arrival order |
-| `event` | events wait in keyed state until an event-time timer at each `event_ts` releases them in `event_ts` order once the watermark (30 s behind the newest event) passes; then the same state machine runs ([`ato_sequence.py` L67-L80](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/ato_sequence.py#L67-L80)) |
+| `event` | events wait in keyed state until the watermark (30 s behind the newest event) passes their `event_ts`, then reach the same state machine in event-time order ([`ato_sequence.py` L67-L80](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/ato_sequence.py#L67-L80)) |
 
-Replay: 150,000 app events from 2024-03-01, before the biometric rule. From 2024-07-01, Decision 2345/QĐ-NHNN asks
-for a biometric check on a new device, which later stops most takeovers before the transfer
-([data_characteristics.md](data_characteristics.md)). The replay has 67,443 sessions, 771 with the full pattern in
-event time, 658 of them generator-labeled `new_device` account takeovers (ATO).
+The replay has 150,000 app events from 2024-03-01, before the biometric rule
+([data_characteristics.md](data_characteristics.md)). It holds 771 sessions with the full pattern, 658 of them
+`new_device` account takeovers (ATO).
 
 | Order | Alerts | Pattern sessions caught | ATO caught |
 |---|---:|---:|---:|
 | arrival | 578 | 557 / 771 (72.2%) | 461 / 658 (70.1%) |
 | event time | 795 | 771 / 771 (100%) | 658 / 658 (100%) |
 
-Reordering costs 30 s per alert. The extra alerts (21 in arrival order, 24 in event time) fall outside the pandas
-truth query, which takes the session's first `add_payee` and `transfer`, while the state machine takes the first ones
-after the `password_reset`.
+Reordering costs 30 s per alert. The extra alerts come from a rule difference: the pandas truth query takes the
+session's first `add_payee` and `transfer`, and the state machine takes the first ones after the `password_reset`.
+The Flink SQL version of this job is one of Layer 1's two novel ideas ([novel_flink_cep.md](novel_flink_cep.md)).
 
 ## Hot key
 
 [`pipelines/flink/hot_key.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/hot_key.py)
-counts authorizations per unit per day (an operations metric: payment volume by province), with parallelism 4. Ho Chi
-Minh is 60% of all authorizations, so `key_by(unit)` sends 60% of the stream, plus units that hash to the same place,
-to one subtask. The fix salts the key: a salt is a suffix on the key, so one unit's records spread over several
-subtasks. The check runs both modes, then `two_phase` with every unit salted:
-
-```bash
-python pipelines/flink/check_hot_key.py --replay-from "2025-01-01 00:00" --limit 1000000                  # hot + two_phase
-python pipelines/flink/check_hot_key.py --replay-from "2025-01-01 00:00" --limit 1000000 --no-replay --modes two_phase --salt-all
-```
-
-Replay: 1,000,000 authorizations from 2025-01-01 (Ho Chi Minh 59.9%, Ha Noi 18.0%, Da Nang 5.0%). Every mode matches
-pandas on 4,283 of 4,283 unit-days with 0 late events (the watermark waits 31 minutes, past the latest POS event).
-Per-subtask records and busy time come from the REST API after the job ends.
-
-| Mode | Job time | Records into the counting subtasks | Busiest subtask |
-|---|---:|---|---|
-| `hot`: `key_by(unit)` | 71.4 s | 97,976 / 842,368 / 32,823 / 26,833 | 84% of records, busy 100%; the other three 69-84% idle |
-| `two_phase`, 8 salts on Ho Chi Minh only | 50.7 s | 247,514 / 318,138 / 107,782 / 326,566 | 33% of records; three subtasks busy 94-100% |
-| `two_phase`, 8 salts on every unit (`--salt-all`) | 112.5 s | 192,699 / 176,333 / 149,634 / 481,334 | 48%, and slower than no fix |
-
-### Flink UI before and after
-
-Per vertex, while each job runs:
-
-| Vertex (parallelism) | Flink UI metric | `hot` (before) | `two_phase` (after) |
-|---|---|---:|---:|
-| Kafka source (1) | backpressured (max) | 100% | 100% |
-| `to unit`, map before `key_by` (4) | backpressured (max) | 88% | 48% |
-| | busy (max) | 24% | 51% |
-| `count per key` (4) | busy (max) | 99% | 99% |
-| | data skew | 100% | 28% |
-| `add partial counts` (4, two-phase only) | busy (max) / data skew | none | 34% / 33% |
-
-In `hot` the UI colors the counting vertex red, and the operator before it is backpressured 88%, waiting on the one
-hot subtask. Two-phase cuts that wait, so the operator works more and the job finishes in 50.7 s instead of 71.4 s.
-
-Before, `hot`: the counting vertex busy 99% with data skew 100% (Data Skew tab below), upstream backpressured
-88-100%:
-
-![hot: the counting vertex busy 99% with data skew 100%; upstream backpressured 88-100%](../images/flink_hot_key_hot.png)
-
-![Data Skew tab: 100% on the counting vertex](../images/flink_hot_key_skew.png)
-
-After, `two_phase`: data skew 28%, upstream backpressure 48%:
-
-![two_phase: data skew 28%, upstream backpressure 48%](../images/flink_hot_key_two_phase.png)
-
-### How two-phase aggregation works
-
-The modes differ in the key and a second window adding the partial counts
+counts authorizations per unit per day (payment volume by province) with parallelism 4. Ho Chi Minh is 60% of all
+authorizations, so `key_by(unit)` sends 60% of the stream to one subtask. The fix salts the key: a suffix spreads one
+unit's records over several subtasks, and a second window adds the partial counts
 ([`hot_key.py` L119-L131](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/hot_key.py#L119-L131)):
 
 ```python
@@ -373,29 +218,56 @@ if mode == "two_phase":
               .reduce(lambda a, b: (a[0], a[1], a[2] + b[2]), output_type=PARTIAL).name("add partial counts"))
 ```
 
-Ho Chi Minh's key gets a salt from `auth_id` (`Ho Chi Minh#0` .. `#7`), so its records spread over all subtasks;
-each counts its share per day, then `key_by(unit)` adds the at most 8 partial counts of a unit-day. Phase 2 receives
-5,165 records instead of 1,000,000.
+Ho Chi Minh's key gets a salt from `auth_id` (`Ho Chi Minh#0` .. `#7`), so each subtask counts a share per day, and
+`key_by(unit)` then adds the at most 8 partial counts of a unit-day: 5,165 records reach phase 2 instead of
+1,000,000. The check runs both modes, then `two_phase` with every unit salted:
 
-Only hot keys should be salted: salting all 34 units made the job slower (112.5 s) though its records spread better.
-In PyFlink each new (key, window) pair costs a state entry and a timer registration through the Python runtime. A
-small unit with a few records per day pays that 8 times for almost no records. Measured:
+```bash
+python pipelines/flink/check_hot_key.py --replay-from "2025-01-01 00:00" --limit 1000000                  # hot + two_phase
+python pipelines/flink/check_hot_key.py --replay-from "2025-01-01 00:00" --limit 1000000 --no-replay --modes two_phase --salt-all
+```
 
-- Subtasks holding many small units process about 4,500 records/s, the Ho Chi Minh subtask 12,000 records/s.
-- Two-phase on every unit got slower with each salt (a separate series of runs: 4 salts 102 s, 8 salts 111 s, 16
-  salts 135 s). Ho Chi Minh has about 4,700 records per day, so its 8 partial keys are still full.
-- A salt from the event minute (fewer key switches) changed nothing (99.8 s vs 102.0 s for 4 salts), so key
-  switching is not the cost.
+The replay has 1,000,000 authorizations from 2025-01-01. Every mode matches pandas on 4,283 of 4,283 unit-days.
 
-`key_by(card_id)` would also spread the load, but answers a different question (per card, not per unit).
+| Mode | Job time | Records into the counting subtasks | Busiest subtask |
+|---|---:|---|---|
+| `hot`: `key_by(unit)` | 71.4 s | 97,976 / 842,368 / 32,823 / 26,833 | 84% of records, busy 100%; the others 69-84% idle |
+| `two_phase`, 8 salts on Ho Chi Minh only | 50.7 s | 247,514 / 318,138 / 107,782 / 326,566 | 33% of records; three subtasks busy 94-100% |
+| `two_phase`, 8 salts on every unit (`--salt-all`) | 112.5 s | 192,699 / 176,333 / 149,634 / 481,334 | 48%, and slower than no fix |
+
+Salt only hot keys: salting all 34 units made the job slower (112.5 s), because in PyFlink each new (key, window)
+pair costs a state entry and a timer, and a small unit pays that 8 times for few records. With every unit salted, 4,
+8 and 16 salts took 102 s, 111 s and 135 s.
+
+### Flink UI before and after
+
+The Flink UI shows, per vertex while each job runs:
+
+| Vertex (parallelism) | Flink UI metric | `hot` (before) | `two_phase` (after) |
+|---|---|---:|---:|
+| Kafka source (1) | backpressured (max) | 100% | 100% |
+| `to unit`, map before `key_by` (4) | backpressured (max) | 88% | 48% |
+| | busy (max) | 24% | 51% |
+| `count per key` (4) | busy (max) | 99% | 99% |
+| | data skew | 100% | 28% |
+| `add partial counts` (4, two-phase only) | busy (max) / data skew | none | 34% / 33% |
+
+In `hot`, the operator before the counting vertex is backpressured 88%, waiting on the one hot subtask. Two-phase cuts
+that wait, so the job finishes in 50.7 s instead of 71.4 s. Before, in `hot`, upstream is backpressured 88-100%:
+
+![hot: the counting vertex busy 99% with data skew 100%; upstream backpressured 88-100%](../images/flink_hot_key_hot.png)
+
+![Data Skew tab: 100% on the counting vertex](../images/flink_hot_key_skew.png)
+
+After, `two_phase` has data skew 28% and upstream backpressure 48%:
+
+![two_phase: data skew 28%, upstream backpressure 48%](../images/flink_hot_key_two_phase.png)
 
 ### At a fixed input rate (live mode)
 
-A replay cannot show whether a job keeps up. The source reads a backlog faster than the Python operators can take
-it, so it is backpressured in both modes. Two-phase removes the hot spot, but the Python cost stays.
-
-`--live` makes the job unbounded (RUNNING, from the latest offset;
-[`hot_key.py` L108-L111](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/hot_key.py#L108-L111)),
+A replay cannot show whether a job keeps up, because the source reads a backlog and is backpressured in both modes.
+`--live` makes the job unbounded
+([`hot_key.py` L108-L111](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/hot_key.py#L108-L111)),
 and the producer sends a fixed 16,000 events/s, more than `hot` can process:
 
 ```bash
@@ -403,20 +275,20 @@ docker exec flink-jobmanager flink run -d -py /opt/flink/jobs/hot_key.py --mode 
 python generator/producer.py --replay-from "2025-01-01 00:00" --limit 2000000 --speed 16000 --target card_auth_replay
 ```
 
-Same input for both modes, screenshots 75 to 95 s after the producer started:
+Screenshots are from 75 to 95 s after the producer started:
 
 | At 16,000 events/s | `hot` (before) | `two_phase` (after) |
 |---|---:|---:|
-| Records/s through the job (REST API, 60 s average) | about 13,300 | 16,000 |
+| Records/s through the job (60 s average) | about 13,300 | 16,000 |
 | Records read by the source, job running about 82 s | 681,325 | 944,783 |
 | Kafka lag of the source (`pendingRecords`) | rises in steps to about 100,000 | 0 |
 | Source backpressured (max) | 98% | 1% |
 | `to unit` BackPressure tab | HIGH (30-68% per subtask) | OK (0% on all four) |
 | `count per key` busy (max) / data skew | 100% / 100% | 71% / 29% |
 
-With `hot` the lag grows while the rate lasts, so per-unit counts arrive later and later; two-phase keeps up. It
-replayed at about 19,700 records/s, so above that it falls behind too; then the next step is more parallelism, or a
-Flink SQL aggregation, which runs in the JVM instead of Python.
+With `hot`, the lag grows, so per-unit counts arrive later and later; two-phase keeps up. Above about 19,700
+records/s, its replay rate, two-phase falls behind too; the next step is more parallelism or a Flink SQL aggregation
+in the JVM.
 
 Before, `hot`:
 
@@ -438,22 +310,16 @@ After, `two_phase`:
 
 Flink SQL in
 [`pipelines/flink/raw_landing.py` L40-L70](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/raw_landing.py#L40-L70)
-copies `card_authorizations` unchanged (duplicates and late events included, plus Kafka partition and offset for
-tracing) to `s3://lakehouse/landing/card_authorizations/auth_date=YYYY-MM-DD/` as JSON lines. With `--live` it runs
-unbounded from the committed offsets of group `raw_landing` (the whole topic on the first start); without it, it is a
-backfill that stops at the end of the topic. Run a backfill only while the live job is stopped, or both land the same
-messages.
+copies `card_authorizations` unchanged, duplicates and late events included, to
+`s3://lakehouse/landing/card_authorizations/auth_date=YYYY-MM-DD/` as JSON lines (Flink's Parquet writer needs the
+Hadoop client jars; Spark writes Delta in the next step). The sink commits each part file with the next checkpoint,
+so no reader sees a half-written file. Without `--live` it is a backfill that stops at the end of the topic; run one
+only while the live job is stopped, or both land the same messages.
 
-No reader sees a half-written file. The sink closes a part file at 64 MB or 30 minutes and commits it with the next
-checkpoint (every 10 s). Until then the file is an unfinished S3 multipart upload, next to temporary objects
-starting with `_`, which Spark skips.
-
-`ingest_bronze.py --part landing` appends the committed files to the Delta table `bronze.raw_card_authorizations`
-with a Spark file stream (`trigger(availableNow=True)`,
-[`pipelines/spark/ingest_bronze.py` L113-L117](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/ingest_bronze.py#L113-L117)).
-Its checkpoint remembers the loaded files, so a late file in an older `auth_date` is still picked up and a re-run
-loads nothing twice. DP1 loads every file committed since its last run, so a day still being written arrives over two
-runs.
+DP1 ([spark_jobs.md](spark_jobs.md)) loads them nightly: `ingest_bronze.py --part landing` appends the committed files
+to `bronze.raw_card_authorizations` with a Spark file stream
+([`pipelines/spark/ingest_bronze.py` L113-L117](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/spark/ingest_bronze.py#L113-L117))
+whose checkpoint remembers the loaded files, so a re-run loads nothing twice.
 
 | Step | Result |
 |---|---|
@@ -461,38 +327,70 @@ runs.
 | `ingest_bronze.py --part landing` | `bronze.raw_card_authorizations`: 50,000 rows (52 s) |
 | same command again | still 50,000 rows |
 
-The landing files are JSON because Flink's Parquet writer needs the Hadoop client jars on the classpath; Spark writes
-Delta in the next step.
+## Releases (CI/CD)
+
+On every change under `pipelines/flink/`, the Jenkins job `flink-jobs`
+([`pipelines/flink/Jenkinsfile`](../../pipelines/flink/Jenkinsfile)) lints the jobs. When an always-on job's code
+changes and the job runs live, Jenkins copies the commit's job files into both Flink containers at
+`/tmp/release/<sha>/`, stops the job with a savepoint in `s3://lakehouse/flink/savepoints` and submits the new code
+from it, named `<job> <sha>` through `--release <sha>`. It waits up to 3 minutes for the new job to run, restore the
+savepoint and complete a checkpoint. If the new job does not get there in time, or the build fails, Jenkins
+resubmits the old code from the same savepoint, so the state survives.
+
+A version that adds or removes an operator cannot restore the savepoint ([Limits](#limits)) and needs a restart by
+hand, as does a `ROLLBACK FAILED`. Cancel the job (`flink list`, then `flink cancel <job id>`) and submit the release,
+adding `-s <savepoint>` before `-py` to keep a savepoint's state:
+
+```bash
+docker exec flink-jobmanager flink run -d -py /tmp/release/<sha>/<job>.py --topic card_authorizations --live --release <sha>
+```
+
+## Run it
+
+From the repo root, with the source data generated (the checks read its Parquet files):
+
+```bash
+docker compose -f infra/docker-compose.yaml --profile core --profile stream up -d --build
+python pipelines/flink/check_windows.py --replay-from "2026-06-01 00:00" --limit 20000     # late events + duplicates
+python pipelines/flink/check_features.py --replay-from "2025-03-01 00:00" --limit 100000   # realtime features
+python pipelines/flink/check_ato.py --replay-from "2024-03-01 00:00" --limit 150000        # out-of-order sessions
+python pipelines/flink/check_ato_cep.py --replay-from "2026-03-01 00:00" --limit 300000    # takeover patterns, Flink CEP
+python pipelines/flink/check_hot_key.py --replay-from "2025-01-01 00:00" --limit 1000000   # hot key, parallelism 4
+
+# the three always-on jobs, unbounded (-d returns once the job is submitted)
+docker exec flink-jobmanager flink run -d -py /opt/flink/jobs/rt_features.py --topic card_authorizations --live
+docker exec flink-jobmanager flink run -d -py /opt/flink/jobs/device_seen.py --topic card_authorizations --live
+docker exec flink-jobmanager flink run -d -py /opt/flink/jobs/raw_landing.py --topic card_authorizations --live
+```
+
+Each `check_*.py` replays a fixed slice of the stream, runs the job bounded and compares its output with pandas.
+With the live jobs running, cancel `raw_landing` before `check_hot_key.py`, which needs more slots than are free
+([Gotchas](#gotchas)).
 
 ## Gotchas
 
-- Kafka deletes 2024-2026 messages as soon as a segment rolls: event-time timestamps are older than the default 7
-  days of retention. Fix: `retention.ms=-1`, as
+- Kafka deletes 2024-2026 messages as soon as a segment rolls: their event-time timestamps are older than the
+  default 7 days of retention. Fix: create topics with `retention.ms=-1`, as
   [`infra/init_infra.py` L35-L38](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/init_infra.py#L35-L38)
-  and the check scripts (for example
-  [`pipelines/flink/check_windows.py` L37-L38](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/check_windows.py#L37-L38))
-  create them.
-- A side-output tag typed as a tuple fails to pickle in PyFlink 2.2 (nested Java type info). Fix: the late-event tag
-  is untyped
+  and the check scripts do.
+- A side-output tag typed as a tuple fails to pickle in PyFlink 2.2. Fix: leave the late-event tag untyped
   ([`auth_windows.py` L122-L123](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/auth_windows.py#L122-L123)).
-- In PyFlink 2.2, windows and state TTL take `Time`, but watermarks take `Duration`. Fix: each constant uses the type
+- In PyFlink 2.2, windows and state TTL take `Time`, but watermarks take `Duration`. Fix: give each constant the type
   its API takes
   ([`auth_windows.py` L37-L39](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/auth_windows.py#L37-L39)).
 - A job waits for slots, then fails with `NoResourceAvailableException`: the three live jobs hold 3 of the 6 slots,
-  and `check_hot_key.py` and `hot_key.py --live` need 4. Fix: cancel `raw_landing` first (`flink list`, then
-  `flink cancel <job id>`), then restart it with the release in its job name, losing nothing:
-  `flink run -d -py /tmp/release/<sha>/raw_landing.py --topic card_authorizations --live --release <sha>`. The `-py`
-  path picks the code; `--release` only names the job (without it the name shows no version, as in [Run it](#run-it)).
+  and `check_hot_key.py` and `hot_key.py --live` need 4. Fix: cancel `raw_landing`, then restart it with its
+  release, losing nothing:
+  `flink run -d -py /tmp/release/<sha>/raw_landing.py --topic card_authorizations --live --release <sha>`.
 - A live job restored from a savepoint fails while catching up with `OutOfMemoryError: Direct buffer memory`: the
-  Kafka fetchers of the three always-on jobs need more direct memory than the 128 MB framework off-heap. Fix: the
-  TaskManager sets `taskmanager.memory.task.off-heap.size: 256m`
+  Kafka fetchers of the three always-on jobs need more than the 128 MB framework off-heap. Fix: set
+  `taskmanager.memory.task.off-heap.size: 256m`
   ([`infra/docker-compose.yaml` L338-L340](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/docker-compose.yaml#L338-L340)).
 
 ## Limits
 
-- The operators have no explicit uid (the operator ID Flink uses to match savepoint state), so Flink maps state by
-  the shape of the job graph. A change inside a function restores, but adding or removing an operator (for
-  `raw_landing.py`, in the SQL query plan) does not ([Releases](#releases-cicd)).
+- The operators have no explicit uid (the ID Flink uses to match savepoint state), so a change inside a function
+  restores, but adding or removing an operator does not ([Releases](#releases-cicd)).
 - The replays read a topic with 1 partition at parallelism 1, because watermark alignment fails on a bounded source
   ([What it took to see the late events in a replay](#what-it-took-to-see-the-late-events-in-a-replay)).
 - `auth_windows.py` runs its Python operators with a bundle size of 1, so its busy and backpressure numbers measure

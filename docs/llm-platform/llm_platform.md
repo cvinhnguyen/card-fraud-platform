@@ -1,24 +1,17 @@
 # LLM inference platform and agent gateway
 
-The card support agents think and write with a large language model (LLM), Qwen3-8B, served by llama.cpp on the host's
-GTX 1070, because vLLM does not support that card. Every agent reaches it through one global model config that points
-at one gateway, so no agent is wired to a server. The gateway checks who calls, limits how much, and masks card
-numbers, emails, phone numbers and citizen IDs (PII, personal data). Benchmark: [llm_benchmark.md](llm_benchmark.md);
-A/B test of two LLM versions: [ab_testing.md](ab_testing.md).
+**Status:** done with limits; llama.cpp on the Windows host's GPU, agentgateway and llm-d in the kind cluster; last
+measured on the 2026-11-13 streaming check.
 
-| | |
-|---|---|
-| Code | [`infra/k8s/llm-platform.sh`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/llm-platform.sh), [`infra/k8s/agentgateway.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/agentgateway.yaml), [`infra/k8s/llm-d-router.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/llm-d-router.yaml) |
-| Runs on | kind namespace `agentgateway-system` (gateway, llm-d router, model server pods), kind namespace `kagent` (agents); llama.cpp as a host process on the Windows host's GPU |
-| Related | [llm_benchmark.md](llm_benchmark.md), [ab_testing.md](ab_testing.md), [agents.md](agents.md) |
+The card support agents use a large language model (LLM), Qwen3-8B, served by llama.cpp on the host's GTX 1070. Every
+agent reaches the model through one gateway. It checks who calls, limits how much so a runaway agent loop cannot
+starve the one GPU, and masks card numbers, emails, phone numbers and citizen IDs (PII, personal data). In the live
+test a phone number and a test card number reached the model masked, and of 160 requests sent at once 138 answered
+and 22 hit the rate limit.
 
-## Where it fits
-
-- Arrows A15 and A16 of the Layer 3 picture ([architecture.md](../architecture.md#layer-3-the-llm-and-agent-platform-left-panel), [numbered arrows](../architecture.md#numbered-arrows-layer-3)).
-- Called only by the agents ([agents.md](agents.md)), from the global model config to llama.cpp on the host GPU ([How it works](#how-it-works)).
-- The embedding model on the same host serves the RAG (retrieval-augmented generation) pipeline and the policy search ([rag_pipeline.md](rag_pipeline.md)).
-
-## How it works
+Code: [`infra/k8s/llm-platform.sh`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/llm-platform.sh) ·
+[`infra/k8s/agentgateway.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/agentgateway.yaml) ·
+[`infra/k8s/llm-d-router.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/llm-d-router.yaml)
 
 ```mermaid
 flowchart LR
@@ -28,58 +21,11 @@ flowchart LR
     b -->|"prompt"| l["llama.cpp on the host GPU<br/>Qwen3-8B Q4_K_M"]
 ```
 
-1. An agent sends `POST /v1/chat/completions` with model `qwen3-8b` and the agents' gateway key
-   ([Global model config](#global-model-config-for-the-agents)).
-2. agentgateway checks the key, allows 120 requests and 60,000 tokens a minute, and masks personal data in the prompt
-   and the answer, so the conversation goes on with it hidden ([LLM route policy](#llm-route-policy)).
-3. The llm-d endpoint picker chooses the model server pod; with one GPU there is one
-   ([llm-d](#llm-d-inferencepool-and-endpoint-picker)).
-4. That bridge pod adds the model server's key and forwards to llama.cpp
-   ([The model server](#the-model-server-custom-model)).
-
-Two keys guard the path, held by different parties:
-
-| Key | Held by | Checked by | Why |
-|---|---|---|---|
-| the agents' gateway key | the agents (Secret `agentgateway-key`, synced from Vault) | agentgateway, on route `/v1` | known callers only, each with its own limits |
-| the model server's key (`LLM_API_KEY`) | the bridge pods; policy-rag and the RAG pipeline for the embedding server ([Limits](#limits)) | llama.cpp itself | the agents never hold it, so nothing reaches the chat model past the gateway |
-
-## Run it
-
-Start the model servers on the host first, then install the platform into the kind cluster after `infra/k8s/up.sh`.
-
-### Start the model servers
-
-You need llama.cpp b11755 (Windows, CUDA 12.4 build) and the two GGUF files in a models folder on an SSD. In
-PowerShell, pass the key from `infra/.env` to the child processes only:
-
-```powershell
-$env:LLAMA_API_KEY = ((Get-Content infra\.env | Where-Object { $_ -like 'LLM_API_KEY=*' })).Substring(12)
-Start-Process <llama.cpp>\llama-server.exe -WindowStyle Hidden -ArgumentList '-m <models>\Qwen3-8B-Q4_K_M.gguf --alias qwen3-8b --host 127.0.0.1 --port 8085 -ngl 99 -fa on -c 16384 -np 2 -ctk q8_0 -ctv q8_0 -cram 1024 --spec-type ngram-simple --spec-ngram-simple-size-n 3 --spec-ngram-simple-size-m 8 --reasoning off --metrics --load-mode none'
-Start-Process <llama.cpp>\llama-server.exe -WindowStyle Hidden -ArgumentList '-m <models>\Qwen3-Embedding-0.6B-Q8_0.gguf --alias qwen3-embedding-0.6b --host 127.0.0.1 --port 8086 -ngl 0 --embedding --pooling last -c 2048 --metrics'
-$env:LLAMA_API_KEY = $null
-```
-
-| Flag | Effect |
-|---|---|
-| `-c 16384 -np 2` | two slots of 8,192 tokens |
-| `-ctk/-ctv q8_0` | halves the KV cache |
-| `-cram 1024` | caps the host prompt cache at 1 GiB |
-| `--spec-type ngram-simple` | drafts tokens from the prompt itself |
-| `--reasoning off` | skips Qwen3's thinking block |
-| `--load-mode none` | reads the model without keeping it mapped (less host RAM) |
-
-The chat model loads in about 80 s; the bridge pod turns Ready when `/health` answers.
-
-### Install the platform
-
-```bash
-sh infra/k8s/llm-platform.sh   # Gateway API + Inference Extension CRDs, agentgateway, llm-d router, kagent, KEDA, ...
-```
-
-After the install:
-
-![Git Bash: the InferencePool and its pods, the gateway backends, the global ModelConfig of the agents, and the model llama.cpp serves](../images/llm_platform.png)
+The gateway, the llm-d router and the model server pods run in kind namespace `agentgateway-system`, the agents in
+namespace `kagent`, and llama.cpp as a process on the Windows host. Only the agents call the chat model
+([agents.md](agents.md)). In the Layer 3 picture this path is arrows A15 and A16
+([architecture.md](../architecture.md#layer-3-the-llm-and-agent-platform-left-panel),
+[numbered arrows](../architecture.md#numbered-arrows-layer-3)).
 
 ## The model server (custom model)
 
@@ -88,22 +34,17 @@ After the install:
 | Model | Qwen3-8B, Q4_K_M GGUF | Qwen3-Embedding-0.6B, Q8_0 GGUF |
 | Server | llama.cpp b11755 (CUDA 12.4), `127.0.0.1:8085` | llama.cpp, `127.0.0.1:8086` |
 | Hardware | GTX 1070, 8 GB, all layers on the GPU | CPU |
-| Used by | the agents, through the gateway | the RAG pipeline and the policy-rag MCP (Model Context Protocol) server's search |
+| Used by | the agents, through the gateway | the [RAG pipeline](rag_pipeline.md) (retrieval-augmented generation) and the policy-rag MCP (Model Context Protocol) server's search |
 
-The GTX 1070 is a Pascal card (compute capability 6.1), unsupported by vLLM and llm-d's model server images, so
-llama.cpp runs on the Windows host, outside the Docker VM. Both servers require a bearer key (`LLM_API_KEY` in
-`infra/.env`), else 401. The chat flags ([Start the model servers](#start-the-model-servers)) came from
-[llm_benchmark.md](llm_benchmark.md): decode 28.8 to 42.1 tokens/s with speculative decoding, flat memory with the
-capped prompt cache.
+The GTX 1070 is a Pascal card (compute capability 6.1) that vLLM and llm-d's model server images do not support, so
+llama.cpp runs on the Windows host. The benchmark that chose the chat flags measured 28.8 to 42.1 tokens/s with
+speculative decoding ([llm_benchmark.md](llm_benchmark.md)).
 
 ## llm-d: InferencePool and endpoint picker
 
 The cluster sees the model through an InferencePool (Gateway API Inference Extension 1.6.2), installed with the llm-d
-router chart 0.9.0
-([`infra/k8s/llm-d-router.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/llm-d-router.yaml)).
-The pool selects pods labelled `app=qwen3-8b`, and its endpoint picker (EPP) chooses one per request. llm-d's default
-scorers read vLLM metrics that llama.cpp does not publish, so the picker uses two that need none: in-flight requests
-per endpoint, and prompt prefixes already routed to each
+router chart 0.9.0. The pool selects pods labelled `app=qwen3-8b`, here a single pod, and its endpoint picker (EPP)
+chooses one per request. It uses two scorers that need no vLLM metrics
 ([llm-d-router.yaml L11-L27](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/llm-d-router.yaml#L11-L27)):
 
 ```yaml
@@ -126,43 +67,48 @@ pluginsCustomConfig:
         weight: 3
 ```
 
-The pool's pods are small nginx bridges to llama.cpp (Deployment `qwen3-8b`,
-[`infra/k8s/agentgateway.yaml`
-L146-L173](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/agentgateway.yaml#L146-L173);
-ConfigMap `qwen3-8b-bridge`, [agentgateway.yaml L125-L144](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/agentgateway.yaml#L125-L144)).
+The pool's pods are small nginx bridges to llama.cpp
+([`infra/k8s/agentgateway.yaml`
+L146-L173](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/agentgateway.yaml#L146-L173)).
 A bridge adds the model key and is Ready only while llama.cpp's `/health` answers 200, so the picker skips it while the
-model loads. On a GPU node the pool would select real model server pods, unnoticed by the agents; prefix-aware routing
-pays off only with two or more of them ([llm_benchmark.md](llm_benchmark.md)).
+model loads.
 
 ## agentgateway: one entry point for LLM, MCP and A2A
 
-agentgateway 1.6.0 runs one Gateway, `agentgateway-proxy`. It has three kinds of routes, for model calls, MCP tool calls
-and A2A (agent-to-agent) calls:
+agentgateway 1.6.0 runs one Gateway, `agentgateway-proxy`, with routes for model calls, MCP tool calls and A2A
+(agent-to-agent) calls. The MCP and A2A routes are described in [agents.md](agents.md#mcp-gateway), and the A/B test
+of the `llm` route in [ab_testing.md](ab_testing.md).
 
 | Route | Path | Backend | Defined in |
 |---|---|---|---|
 | `llm` | `/v1` | AgentgatewayBackend `qwen3-8b` (InferencePool) and `qwen3-8-27b-groq` (A/B version B, weight 0) | [`infra/k8s/agentgateway.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/agentgateway.yaml) |
-| `card-data-mcp`, `fraud-score-mcp`, `policy-rag-mcp` | `/mcp/card-data`, `/mcp/fraud-score`, `/mcp/policy-rag` | the three MCP servers, one route each | [`services/card_support_mcp/chart/templates/gateway.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/services/card_support_mcp/chart/templates/gateway.yaml) |
+| `card-data-mcp`, `fraud-score-mcp`, `policy-rag-mcp` | `/mcp/card-data`, `/mcp/fraud-score`, `/mcp/policy-rag` | the three MCP servers | [`services/card_support_mcp/chart/templates/gateway.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/services/card_support_mcp/chart/templates/gateway.yaml) |
 | `<release>-internal`, `a2a-coordinator` | `/`, `/a2a/coordinator` | the agents | [`agents/chart/templates/a2a-gateway.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/chart/templates/a2a-gateway.yaml) |
 
-The MCP and A2A routes and policies: [agents.md](agents.md#mcp-gateway).
+Two keys guard the path to the model:
+
+| Key | Held by | Checked by | Why |
+|---|---|---|---|
+| the agents' gateway key | the agents (Secret `agentgateway-key`) | agentgateway | known callers only, each with its own limits |
+| the model server's key (`LLM_API_KEY`) | the bridge pods, policy-rag and the RAG pipeline ([Limits](#limits)) | llama.cpp | nothing reaches the model past the gateway |
 
 ### LLM route policy
 
-One AgentgatewayPolicy, because several on one route overwrite each other ([Gotchas](#gotchas)):
+The LLM route has one AgentgatewayPolicy, because several policies on one route overwrite each other
+([Gotchas](#gotchas)).
 
 | Setting | Value | Why |
 |---|---|---|
-| `apiKeyAuthentication: Strict` | keys from the ConfigMap `agentgateway-api-keys` (SHA-256 hashes, each with a user id) | only key holders spend GPU time; the MCP and A2A policies authorize on the user id |
-| `authorization` | user id `agents` only | the other keys (support app, coordinator, MCP) are for their own routes; on 2026-11-12 the support app's key got 403 on `/v1` |
-| `rateLimit` | 120 requests a minute with a burst of 20, and 60,000 tokens a minute | one GPU with two slots: a runaway agent loop must not starve the others |
-| `promptGuard` request and response, `Mask` | built-in CreditCard, Email and PhoneNumber, plus regexes for the 12-digit citizen ID (CCCD) and Vietnamese mobile numbers | the model needs neither number, and masking keeps the chat going where a reject would break it |
-| `promptGuard` `streaming: Enabled`, a second response guard with `Reject` | the same patterns | Mask lets a streamed answer through (its bytes are already sent); Reject ends it with a `guardrail_blocked` error, and finds nothing in a buffered answer after the mask |
+| `apiKeyAuthentication: Strict` | key hashes in the ConfigMap `agentgateway-api-keys` | only key holders spend GPU time |
+| `authorization` | user id `agents` only | the other keys are for their own routes |
+| `rateLimit` | 120 requests a minute (burst 20) and 60,000 tokens a minute | a runaway agent loop must not starve the one GPU |
+| `promptGuard` request and response, `Mask` | built-in CreditCard, Email and PhoneNumber, plus Vietnamese citizen ID and mobile regexes | masking keeps the chat going |
+| `promptGuard` `streaming: Enabled`, a second response guard with `Reject` | the same patterns | Mask cannot stop a streamed answer, so Reject ends it |
 
-The keys live in Vault; [`infra/k8s/secrets.sh`
+[`infra/k8s/secrets.sh`
 L87-L93](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/secrets.sh#L87-L93)
-writes their hashes into that ConfigMap, and clients get theirs as Secrets synced from Vault. The policy
-([`infra/k8s/agentgateway.yaml`](../../infra/k8s/agentgateway.yaml)):
+writes the key hashes from Vault into that ConfigMap. The policy, from
+[`infra/k8s/agentgateway.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k8s/agentgateway.yaml):
 
 ```yaml
 # Security and policy of the LLM route: who may call (API key), how much (tokens and requests), and no PII to or
@@ -207,27 +153,23 @@ spec:
 
 ### The policy, tested
 
-From Git Bash through a port-forward, with `chat`, a shell function: one curl `POST /v1/chat/completions` with model
-`qwen3-8b`, `max_tokens` 40 and the given prompt (keys from the environment, only their names shown).
+The tests sent `POST /v1/chat/completions` with model `qwen3-8b` through a port-forward:
 
-- No key and an unknown key get 401; the agents' key reaches llama.cpp through the pool.
+- No key and an unknown key get 401.
 - A phone number and a test card number in the prompt reach the model as `<masked>` and `<CREDIT_CARD>`.
-- Of 160 requests at once from a container on the kind network, 138 answered and 22 got 429 from the rate limit. In an
-  earlier run, 5 more got 504 after waiting 60 s for a llama.cpp connection, its two slots busy.
+- Of 160 requests at once, 138 answered and 22 got 429 from the rate limit.
 
 ![The LLM route's policy, live: no key and a wrong key get 401, the agents' key gets an answer, a phone and a card number are masked, of 160 requests at once 138 answer and 22 hit the rate limit (429)](../images/llm_gateway_policy.png)
 
-Streaming was checked on 2026-11-13 on version B (`x-llm-variant: b`, Groq; the local model cannot run next to the
-cluster here), with a phone number and an email spelled in words so only a response guard could catch them:
+Streaming was checked on 2026-11-13 on version B (`x-llm-variant: b`, Groq), because the local model cannot run next
+to the kind cluster on the one host. The phone number and the email were spelled in words, so only a response guard
+could catch them:
 
 | Answer | Before `streaming: Enabled` and the Reject guard | After |
 |---|---|---|
 | with PII, buffered | `<masked>; <EMAIL_ADDRESS>` | `<masked>; <EMAIL_ADDRESS>` |
 | with PII, streamed | the number and the email in clear | stream ended: `guardrail_blocked` |
 | without PII, streamed | passes | passes |
-
-A false positive now ends a streamed answer instead of hiding a word; none of the 371 eval gate answers in Langfuse
-contains a masked value, so this has not hit a real answer yet.
 
 ## Global model config for the agents
 
@@ -242,35 +184,66 @@ L47-L50](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/infra/k
 --set providers.openAI.config.baseUrl=http://agentgateway-proxy.agentgateway-system.svc.cluster.local/v1 \
 ```
 
-It speaks the OpenAI chat completions API to the gateway's `/v1`, asks for `qwen3-8b` (the backend's name and
-llama.cpp's alias), with the key in Secret `agentgateway-key` (External Secrets, from Vault).
-[`agents/chart/values.yaml`
-L9](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/chart/values.yaml#L9)
-sets `modelConfig: default-model-config` and the chart's helper ([`agents/chart/templates/_helpers.tpl`
-L15](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/chart/templates/_helpers.tpl#L15))
-writes it into every Agent, so one change switches the model, gateway or key for all. Only the A/B variant B has its
-own config
-([`agents/chart/templates/modelconfigs.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/chart/templates/modelconfigs.yaml)),
-with other sampling settings. The agents' NetworkPolicy allows connections only to the gateway, the kagent
-controller, DNS and Jaeger, never to llama.cpp, the llm-d pool or Groq
+The agents' chart writes `modelConfig: default-model-config` into every Agent
+([`agents/chart/values.yaml`
+L9](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/chart/values.yaml#L9)), so one change
+switches the model, gateway or key for all agents. The agents' NetworkPolicy allows connections only to the gateway,
+the kagent controller, DNS and Jaeger, never to llama.cpp, the llm-d pool or Groq
 ([`agents/chart/templates/networkpolicy.yaml`
 L24-L39](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/chart/templates/networkpolicy.yaml#L24-L39)).
 
+## Run it
+
+Start the model servers on the host first, then install the platform into the kind cluster after `infra/k8s/up.sh`.
+
+### Start the model servers
+
+You need llama.cpp b11755 (Windows, CUDA 12.4 build) and the two GGUF files. In PowerShell, pass the key from
+`infra/.env` to the child processes only:
+
+```powershell
+$env:LLAMA_API_KEY = ((Get-Content infra\.env | Where-Object { $_ -like 'LLM_API_KEY=*' })).Substring(12)
+Start-Process <llama.cpp>\llama-server.exe -WindowStyle Hidden -ArgumentList '-m <models>\Qwen3-8B-Q4_K_M.gguf --alias qwen3-8b --host 127.0.0.1 --port 8085 -ngl 99 -fa on -c 16384 -np 2 -ctk q8_0 -ctv q8_0 -cram 1024 --spec-type ngram-simple --spec-ngram-simple-size-n 3 --spec-ngram-simple-size-m 8 --reasoning off --metrics --load-mode none'
+Start-Process <llama.cpp>\llama-server.exe -WindowStyle Hidden -ArgumentList '-m <models>\Qwen3-Embedding-0.6B-Q8_0.gguf --alias qwen3-embedding-0.6b --host 127.0.0.1 --port 8086 -ngl 0 --embedding --pooling last -c 2048 --metrics'
+$env:LLAMA_API_KEY = $null
+```
+
+| Flag | Effect |
+|---|---|
+| `-c 16384 -np 2` | two slots of 8,192 tokens |
+| `-ctk/-ctv q8_0` | halves the KV cache |
+| `-cram 1024` | caps the host prompt cache at 1 GiB |
+| `--spec-type ngram-simple` | drafts tokens from the prompt itself |
+| `--reasoning off` | skips Qwen3's thinking block |
+| `--load-mode none` | reads the model without keeping it mapped |
+
+The chat model loads in about 80 s.
+
+### Install the platform
+
+```bash
+sh infra/k8s/llm-platform.sh   # Gateway API + Inference Extension CRDs, agentgateway, llm-d router, kagent, KEDA, ...
+```
+
+The platform after the install:
+
+![Git Bash: the InferencePool and its pods, the gateway backends, the global ModelConfig of the agents, and the model llama.cpp serves](../images/llm_platform.png)
+
 ## Gotchas
 
-- Under a burst some LLM calls get 504: the bridge pod gives up after 60 s waiting for a free llama.cpp connection
-  ([The policy, tested](#the-policy-tested)). The limit of 120 a minute fits normal agent traffic; for real bursts it
-  should sit closer to what two slots serve.
-- After a reboot every LLM call fails until llama.cpp's `/health` answers, because the pool has no Ready endpoint.
-  Start llama.cpp before the agents get traffic.
-- A second policy on the LLM route silently replaces the first: agentgateway applies one policy per target, without a
-  warning. So key check, limits and PII guard are one object.
+- Under a burst some LLM calls get 504, because the bridge pod waits at most 60 s for a free llama.cpp connection. For
+  real bursts, set the limit of 120 a minute closer to what two slots serve.
+- After a reboot every LLM call fails until llama.cpp's `/health` answers, since the bridge is Ready only then. Start
+  llama.cpp before the agents get traffic.
+- A second policy on the LLM route silently replaces the first, because agentgateway applies one policy per target.
+  Keep the key check, limits and PII guard in one object.
 
 ## Limits
 
-- One GPU on one host serves every agent: when llama.cpp is down, every agent call fails, since Groq (version B) is at
+- One GPU on one host serves every agent. When llama.cpp is down every agent call fails, since Groq (version B) is at
   weight 0 and reachable only by header. Layer 2 has a rule fallback for a missing model; Layer 3 has none.
-- policy-rag and the RAG pipeline call the embedding server on the host directly (port 8086, with the model server's
-  key), outside the gateway's key check, limits and metrics.
+- policy-rag and the RAG pipeline call the embedding server on the host directly, outside the gateway's key check,
+  limits and metrics.
+- A false positive of the PII guard ends a streamed answer, where a buffered answer only has the match masked.
 
 Coursework rubric: A3, C3 to C5, A7.

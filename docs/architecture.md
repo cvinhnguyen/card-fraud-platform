@@ -1,108 +1,128 @@
 # Architecture
 
-Five pictures describe the platform, from the most general to the most detailed. Start with the overview.
+Layer 1 of the platform turns the bank's card data into features, Layer 2 trains, serves and watches the fraud model,
+and Layer 3 answers the support staff's card questions with agents. Five pictures describe it, from the most general
+to the most detailed; start with the overview.
 
 | View | Question it answers | Boxes are |
 |---|---|---|
-| [Overview](#overview) | What does the platform do, and how do the parts hand data to each other? | jobs, services and stores; each pipeline framed with its tasks in run order |
-| [System diagram, Layers 1 and 2](#system-diagram-layers-1-and-2) | Which unit sends which data to which unit? | deployable units (compose containers, Kubernetes workloads), each with what it does |
+| [Overview](#overview) | What does the platform do, and how do the parts hand data to each other? | jobs, services and stores; each pipeline framed with its tasks |
+| [System diagram, Layers 1 and 2](#system-diagram-layers-1-and-2) | Which unit sends which data to which unit? | deployable units (compose containers, Kubernetes workloads) |
 | [System diagram, Layer 3](#system-diagram-layer-3) | The same for the agents, the gateway and the model servers | deployable units |
-| [Deployment](#deployment) | Where does each unit run, on which port? | containers, Kubernetes workloads, host processes, with image and port |
-| [CI/CD](#cicd) | How does a new version reach the platform, and what happens when it is bad? | what starts a release; each Jenkins pipeline as its steps, by where it deploys |
+| [Deployment](#deployment) | Where does each unit run, on which port? | containers, Kubernetes workloads and host processes |
+| [CI/CD](#cicd) | How does a new version reach the platform, and what happens when it is bad? | each Jenkins pipeline as its steps |
+
+## Business domain
+
+The bank must score every card authorization for fraud in real time, and train and monitor the model on history.
+Fraud shows up as card payments the cardholder did not make and as account takeovers in the mobile app. The data
+comes from other departments:
+
+| Source | Owner | How it arrives | Problems it brings |
+|---|---|---|---|
+| Customers, accounts, cards, merchants, disputes | core banking (Postgres) | DP1 reads it over JDBC (Java Database Connectivity) | SCD2 history (slowly changing dimension type 2: every past version kept); province names before and after the 2025-07-01 reorganization (63 -> 34 units) |
+| Settled transactions | core banking nightly export (files on S3) | DP1 loads the new export folders | 2% duplicates; auth columns added on 2024-07-01; merchant skew |
+| Card authorizations | card network, through the bank's authorization switch | Kafka `card_authorizations` | late events from offline POS (point-of-sale) terminals; retry duplicates |
+| App events | mobile app | Kafka `app_events` | events out of order within a session |
+| Fraud labels | disputes, reported days to weeks later | DP2 writes `gold.label_transaction` | label delay |
+| Card documents (terms, fees, disputes, FAQ) | product and legal teams | markdown files in `s3://bank-documents` | must be searchable by meaning |
+
+All data is synthetic (`generator/`), with every problem injected at a measured rate
+([docs/data-platform/data_characteristics.md](data-platform/data_characteristics.md)).
+
+Words the docs use:
+
+| Word | Means |
+|---|---|
+| Zone | a stage of the data in the lakehouse: bronze (raw copy of the sources), silver (cleaned), gold (modelled for analysis and labels), features (per-card statistics) |
+| DP1, DP2, DP3 | the course's three batch pipelines: sources to bronze, bronze to silver and gold, gold to features |
+| Feast offline / online store | the same features kept twice: as they were at any past moment (to train), and the latest value per card (to score) |
+| PSI | population stability index: how far a feature moved from the training data; above 0.25 counts as drift |
+| MCP | Model Context Protocol: how an agent calls a tool server |
+| A2A | agent-to-agent protocol: how one agent asks another |
+| kind | the Kubernetes cluster inside the Docker VM; it holds Kubeflow Pipelines, KServe and all of Layer 3 |
 
 ## Overview
 
-The overview puts the whole platform on one page. The box at the top right lists what it does. Layer 1 fills the top
-band (nightly batch first, streaming second), Layer 2 (right) and Layer 3 (left) sit under it, and the shared services
-row is at the bottom. Brackets below (S1, A3) name arrows of the system diagrams.
+The overview shows the whole platform on one page: Layer 1 on top, Layer 2 bottom right, Layer 3 bottom left and the
+shared services at the bottom. Codes in brackets below, such as (S1), name arrows of the system diagrams.
 
 ![Platform overview: Layer 1 on top, Layer 3 bottom left, Layer 2 bottom right](images/platform-overview.png)
 
-Each box gives its name, technology and job. A pipeline is a dashed frame of steps, top to bottom; a white step with
-pointed ends is a check, its outcomes (no, yes) under it. Arrows run from sender to receiver, labelled with what moves:
+A dashed frame holds a pipeline's steps, and a white step with pointed ends is a check. A box's colour says what kind
+of part it is:
 
 | Colour | Kind of part |
 |---|---|
-| grey | a system outside the platform (core banking, the bank's authorization switch, the mobile app) |
+| grey | a system outside the platform (core banking, the authorization switch, the mobile app) |
 | green | a pipeline or a job: it processes data |
 | white | a service: it answers requests |
 | blue | a store: data rests here |
 | yellow | the event stream (Kafka) |
 | purple | an entry point or gateway |
-| dashed | a note for the reader, not a component |
+| dashed | a note for the reader |
 
-Arrow colours match the system diagrams: orange payment scoring, blue streaming, green batch data (also the policy
-documents), purple training and release (dashed, to stay apart from blue for colour-blind readers), brown monitoring,
-wine an agent question; the key is at the bottom. A raspberry `NOVEL IDEA` pill, a colour no flow uses, marks the
-novel ideas: lakeFS and the account takeover alerts here, the signed images and the eval gate on the CI/CD picture.
+Arrows run from sender to receiver, labelled with what moves. Their colours match the system diagrams: orange payment
+scoring, blue streaming, green batch data, purple training and release (dashed for colour-blind readers), brown
+monitoring, wine an agent question. A raspberry `NOVEL IDEA` pill marks the novel ideas.
 
 ### Layer 1: the data platform (top band)
 
-The left column holds the sources other departments own: the core banking database (PostgreSQL, six tables), the
-nightly export job (the day's settled card transactions as Parquet files in its own bucket), the authorization switch
-and the mobile banking app, played here by `generator/load_source.py`, `generator/producer.py` and
-`ml/tools/replay_scoring.py`. The course's three batch pipelines are four here, because DP2 is one per zone it writes:
+The left column holds the sources: the core banking database (PostgreSQL), its nightly export, the authorization
+switch and the mobile banking app, played here by `generator/load_source.py` and `generator/producer.py`. DP2 has one
+pipeline per zone it writes, so the course's three batch pipelines are four:
 
 | Pipeline | Reads | What it does | Writes |
 |---|---|---|---|
-| DP1, ingest to bronze | the six core banking tables (over JDBC, Java Database Connectivity), the export files, Flink's raw payment files | copies them as they are, then checks them | `bronze` (`raw_*` tables) |
+| DP1, ingest to bronze | the six core banking tables (over JDBC), the export files, Flink's raw payment files | copies them unchanged, then checks them | `bronze` (`raw_*` tables) |
 | DP2, silver pipeline | `bronze.raw_transactions`, `raw_customers`, `raw_ref_province_mapping` | removes duplicates, maps old province names to the 34 units | `silver.stg_transactions`, `silver.stg_customers` |
-| DP2, gold pipeline | `silver.stg_*`, and bronze's reference tables (`raw_cards`, `raw_accounts`, `raw_merchants`, `raw_disputes`) | dbt builds the star schema, Spark writes the fraud labels | `gold` (dims, `fact_transaction`, `label_transaction`) |
-| DP3, feature pipeline | `gold.fact_transaction`, `bronze.raw_disputes` | per-card spending statistics over 30, 90 and 180 days | `gold.feat_card_txn_stats_daily`, in the Feast offline store |
+| DP2, gold pipeline | `silver.stg_*` and bronze's reference tables | dbt builds the star schema, Spark writes the fraud labels | `gold` (dims, `fact_transaction`, `label_transaction`) |
+| DP3, feature pipeline | `gold.fact_transaction`, `bronze.raw_disputes` | per-card spending statistics over 30, 90 and 180 days | `gold.feat_card_txn_stats_daily`, the Feast offline store |
 
-Every check task (`validate_*`) runs Great Expectations, records the results and stops the pipeline on a failure.
+Every check task (`validate_*`) runs Great Expectations and stops the pipeline on a failure.
 
 #### What starts each batch pipeline
 
-No pipeline starts another. DP1 runs every night
+No pipeline starts another. DP1, an Airflow DAG (directed acyclic graph of tasks), runs every night
 ([`pipelines/airflow/dags/dp1_source_to_bronze.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/airflow/dags/dp1_source_to_bronze.py)).
-Each pipeline ends by announcing a new checked version of its zone (an Airflow dataset event carrying the business
-day), which schedules the pipeline that reads that zone
+Each pipeline ends with an Airflow dataset event for the zone it checked, and that event starts the pipeline that
+reads the zone
 ([`pipelines/airflow/dags/common.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/airflow/dags/common.py)).
-So the DP2 silver pipeline depends on the bronze tables, not on DP1, and can also be started by hand at any time,
-even while DP1 writes: a Delta reader always gets the last committed version ([airflow.md](data-platform/airflow.md)).
-On the overview, Airflow's dotted arrows start pipelines and move no data; DP3's frame says it starts on a new gold
-version.
+The DP2 silver pipeline therefore depends on the bronze tables, not on DP1. It can also run by hand, even while DP1
+writes, because a Delta reader always gets the last committed version ([airflow.md](data-platform/airflow.md)).
 
 #### The nightly export goes through lakeFS
 
-DP1 appends the export to `raw_transactions` on a lakeFS branch `dp1_<D>` (Git-style branches of data files), commits
-it, and checks that commit while readers (silver, Trino) still see `main`. If every check passes, it merges the
-branch into `main` and the export appears in one step; if not, `main` stays as yesterday and the bad export waits on
-its branch ([novel_lakefs_wap.md](data-platform/novel_lakefs_wap.md)). The six core banking snapshot tables and the
-raw payment files go straight to `s3a://lakehouse/bronze/`; their gate is the bronze announcement, which a failed run
-never makes.
+DP1 writes the export to `raw_transactions` on a lakeFS branch `dp1_<D>` (a Git-style branch of data files) and checks
+it while readers still see `main`. DP1 merges the branch only when every check passes, so a bad export waits on its
+branch ([novel_lakefs_wap.md](data-platform/novel_lakefs_wap.md)).
 
-The DP2 silver, DP2 gold and DP3 pipelines write first and check after (their frames show a "Write" or "build" step
-before the check). A failed check stops the announcement: the next pipeline does not start, and Redis keeps the old
-features. A direct reader (an analyst in Trino, a training run, a run started by hand) can still see the unchecked
-rows until the next good run. lakeFS branches for silver and gold would close that gap; the project does not have them.
+The DP2 and DP3 pipelines write first and check after, so a failed check stops only the dataset event, and with it the
+next pipeline. A direct reader such as Trino can still see the unchecked rows until the next good run; lakeFS
+branches for silver and gold would close that gap.
 
 #### Trino and the Hive Metastore
 
-Trino (under silver) takes no arrow from a pipeline: it asks the Hive Metastore where a table lives and reads any
-zone's Delta files itself. Its gold arrow hops over the bronze branch so the two do not join. The Hive Metastore sits
-with Trino, not among the stores, because it is a service with its own PostgreSQL metadata.
+Trino asks the Hive Metastore where each table lives and reads any zone's Delta files itself, so no pipeline arrow
+leads to it.
 
 #### Streaming
 
-The four streaming jobs share one box because they are PyFlink jobs on one Flink cluster (the Kafka box lists the
-topics in and out); each bullet names its Flink API:
+The four streaming jobs share one box because they run on one Flink cluster:
 
 | Job | Flink API | What it does |
 |---|---|---|
 | Card features ([`pipelines/flink/rt_features.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/flink/rt_features.py)) | DataStream API with keyed state | the card features of each payment |
 | First device | DataStream API with keyed state | the first device of each card |
 | Raw landing | Flink SQL through the Table API | writes the raw payments as JSON files into `landing/` for DP1 |
-| Account takeover alerts (novel idea 1) | Flink SQL through the Table API | uses SQL `MATCH_RECOGNIZE` to find three patterns in the app's events; so far run on a replay of the app events |
+| Account takeover alerts (novel idea 1) | Flink SQL through the Table API | finds three patterns in the app events with `MATCH_RECOGNIZE`; runs on a replay so far |
 
-Two push jobs carry the feature topics on: `push-online` into Redis for scoring, `push-offline` appended to Delta for
-training. The feature jobs, the raw landing job and the push jobs run all the time, and Jenkins releases them.
+Two always-on push jobs carry the features on: `push-online` into Redis for scoring and `push-offline` into Delta for
+training.
 
 ### The hand-over: Feast
 
-Feast (the two blue stores ending the streaming row) is the hand-over between Layers 1 and 2, so training and serving
-see the same 20 features (`fraud_model_v1`,
+Feast is the hand-over between Layers 1 and 2, so training and serving see the same 20 features (`fraud_model_v1`,
 [`ml/feature_repo/fraud_features.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/feature_repo/fraud_features.py)).
 
 | Store | What it is | Written by | Read by |
@@ -110,80 +130,65 @@ see the same 20 features (`fraud_model_v1`,
 | Offline | the `feat_*` Delta tables | DP3, `push-offline` | training, with point-in-time joins |
 | Online | Redis | `push-online`, the materialize pipeline | the Scoring API, in milliseconds |
 
-The arrow between the stores is the materialize pipeline: the Airflow DAG (directed acyclic graph of tasks)
-`feast_materialize`, started by DP3's new feature version. It copies each card's newest daily row into Redis and
-checks that it arrived.
+The materialize pipeline (Airflow DAG `feast_materialize`) starts on DP3's new features and copies each card's newest
+daily row into Redis.
 
 ### Layer 2: the ML platform (right panel)
 
-Serving is on the left, under the online store; training on the right, under the offline store and the labels.
+Serving is on the left, under the online store, and training on the right.
 
 #### Serving
 
-The authorization switch sends each payment to the Scoring API and waits (S1 to S5,
+The authorization switch sends each payment to the Scoring API and waits for the decision (S1 to S5,
 [`services/scoring_api/app/main.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/services/scoring_api/app/main.py)).
-The Kafka topic `fraud_predictions` (S6) logs what the model server never sees: the payment, the decision and the
-reason for a fallback. The per-day drift report (`ml/tools/drift_by_day.py`) reads it; the live drift path does not.
+The Kafka topic `fraud_predictions` (S6) logs each payment, decision and fallback reason for the per-day drift report.
 
 #### Live drift
 
-Live drift is the standard KServe detector pattern (M1 to M3). The Drift API returns the PSI (population stability
-index) of each feature and of the score over the last 15 minutes against the training profile, with no labels
-([drift.md](ml-platform/drift.md)).
+Live drift follows the standard KServe detector pattern (M1 to M3). The Drift API returns the PSI of each feature
+over the last 15 minutes against the training profile, without labels ([drift.md](ml-platform/drift.md)).
 
 #### Training
 
 The training pipeline
 ([`ml/pipelines/train_fraud_model.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/pipelines/train_fraud_model.py))
-runs seven steps as pods; the overview draws six (the check and the split share one), then the check "Better than
-production?". The training set has no box: it is an artifact passed between steps. The arrows inside the frame name
-what passes: label rows, the training set (a Delta version), the train, validation and test files, the model files,
-the evaluation result (passed: true or false).
+runs seven steps as pods; the overview draws six, because the check and the split share a box. Labels come from
+`gold.label_transaction` and features from the Feast offline store. Each training set is a new Delta version, so every
+model traces back to its exact rows.
 
-Labels come from `gold.label_transaction`, features from the Feast offline store. The training set is a new Delta
-version in `lakehouse/ml/`, so any registered model traces back to its exact rows. Every trained model becomes an
-MLflow version, even one no better than production, for later comparison; only a better one gets the alias
-`challenger`
-([`ml/fraud_ml/registry.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/registry.py)).
-The `production` and `challenger` models reach KServe through the [model release](#model-release)
-([serving.md](ml-platform/serving.md#model-release-pipeline)).
-
-The first model was trained by hand in the JupyterLab notebook
-([`ml/notebooks/fraud_model.ipynb`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/notebooks/fraud_model.ipynb)),
-the compose service `notebook` on the training image. It uses the same seven functions, Feast features and MLflow;
-the overview draws it under the Drift API.
+Every trained model becomes an MLflow version. Only one better than production gets the alias `challenger`
+([`ml/fraud_ml/registry.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/fraud_ml/registry.py))
+and goes on to the [model release](#model-release). The first model was trained by hand in the notebook
+([`ml/notebooks/fraud_model.ipynb`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/ml/notebooks/fraud_model.ipynb))
+with the same seven functions.
 
 #### Retraining on drift
 
-The drift pipeline (DAG `drift_monitoring`,
-[`pipelines/airflow/dags/drift_monitoring.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/airflow/dags/drift_monitoring.py))
-scores the last 7 days daily with the production model and saves the report as an MLflow run whatever the result,
-which is why the overview draws the save before the check. When a PSI is above 0.25 or the PR-AUC (area under the
-precision-recall curve) fell more than 0.05, it starts a training pipeline run with the newest labels. Those labels come from the simulation's ground truth
-(`s3://lakehouse/ml/ground_truth/labels.parquet`); a real bank learns of fraud from disputes over about 60 days, so
-its PR-AUC check would lag by that much and only PSI would be immediate.
+The drift pipeline
+([`pipelines/airflow/dags/drift_monitoring.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/pipelines/airflow/dags/drift_monitoring.py))
+scores the last 7 days daily with the production model and saves the report as an MLflow run. When a PSI is above
+0.25 or the PR-AUC (area under the precision-recall curve) has fallen by more than 0.05, it starts a training run.
+Its labels come from the simulation's ground truth. A real bank learns of fraud from disputes over about 60 days, so
+only the PSI check would be immediate.
 
 ### Layer 3: the LLM and agent platform (left panel)
 
-agentgateway is the wide purple bar across the panel, because every call passes it: the support chat and the model
-servers sit above it, the agents and MCP (Model Context Protocol) tool servers below. A question goes from the support chat
-(`https://support.<domain>`, login checked by NGINX) to the gateway; the chat page adds its API key server side, so
+agentgateway is the wide purple bar across the panel because every call passes it. The support chat and the model
+servers sit above it, and the agents and MCP tool servers below. The support chat adds its API key server side, so
 the key never reaches the browser
 ([`agents/chart/templates/support-chat.yaml`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/agents/chart/templates/support-chat.yaml)).
-The gateway checks that key and passes the question to the coordinator, whose sub-tasks, tool calls and prompts all
-pass the gateway again (A1 to A10). A NetworkPolicy lets only the gateway (and the controller of kagent, which runs
-the agents) reach the coordinator, so nothing calls an agent past it. The kagent UI is an admin console off the
-support path. agentregistry is not drawn: it is a catalog for people, off the call path, listing which agents exist,
-their version and image, and which MCP server each uses, published from `agents/registry/catalog.yaml`
+The gateway checks the key and passes the question to the coordinator, whose sub-tasks, tool calls and prompts pass
+the gateway again (A1 to A10). A NetworkPolicy lets only the gateway and the kagent controller reach the coordinator.
+The overview leaves out agentregistry, a catalog for people off the call path
 ([agents.md](llm-platform/agents.md#agent-registry)).
 
 ### What starts the pipelines, and the shared services
 
-The Airflow box at the top of Layer 1 says what starts each pipeline
-([batch pipelines](#what-starts-each-batch-pipeline)). The drift and DataHub metadata pipelines run daily on their own
-schedule, the RAG (retrieval-augmented generation) data pipeline when its Jenkins pipeline or a person starts it ([airflow.md](data-platform/airflow.md) lists all eight DAGs).
+The Airflow box says what starts each pipeline ([batch pipelines](#what-starts-each-batch-pipeline)). The drift and
+DataHub metadata pipelines run daily, and the RAG (retrieval-augmented generation) data pipeline runs when Jenkins or a
+person starts it ([airflow.md](data-platform/airflow.md)).
 
-The shared services row shows, with logos, the tools every layer uses:
+The shared services row shows the tools every layer uses:
 
 - the runtime: Docker Compose and kind
 - observability, the data catalog, storage, secrets and the edge
@@ -192,25 +197,28 @@ The shared services row shows, with logos, the tools every layer uses:
 
 ## System diagram, Layers 1 and 2
 
-The deployable units of Layers 1 and 2 and the data between them, numbered per flow: S payment scoring, R streaming
-features, B batch data, T training and deploy, M monitoring and retraining. The three outside boxes are the sources:
-the authorization switch (R1) and the mobile banking app (R2), replayed by `generator/producer.py`, and core banking's
-nightly export job (B1, Parquet files into `s3://core-banking-export`), played by
-`generator/load_source.py --part exports`. The core banking database runs as the compose service PostgreSQL.
+The boxes are the deployable units of Layers 1 and 2, and the arrows the data between them, numbered per flow.
+`generator/producer.py` and `generator/load_source.py --part exports` play the three outside sources.
 
 ![System diagram, Layers 1 and 2: the flows S, R, B, T and M](images/platform-system-layers-1-2.png)
 
+| Letter | Flow | Who / when | Path |
+|---|---|---|---|
+| S | Payment scoring | end user, every authorization | authorization switch -> Scoring API (features from Redis, score from KServe) -> decision, logged to Kafka |
+| R | Streaming features | continuous | Kafka -> Flink -> Kafka -> push jobs -> Redis (online) and Delta (offline) |
+| B | Batch data | daily, Airflow | Postgres + export files -> DP1 (bronze) -> DP2 silver -> DP2 gold -> DP3 (`feat_*`) -> materialize pipeline -> Redis |
+| T | Training and deploy | ML engineer | lakehouse -> notebook / training pipeline -> MLflow -> model image -> KServe |
+| M | Monitoring and retraining | live + daily | KServe payload logger -> Drift API (PSI); data drift pipeline (PR-AUC) -> training pipeline run |
+
 | Rule | In the picture |
 |---|---|
-| Every box is a deployable unit | one compose service or Kubernetes workload, with what it does under its name; the tag top left says where (compose profile or namespace). Feast is a library inside the Scoring API, the push jobs, Airflow, Jupyter and the training pipeline's pods, so it has no box; its stores (Redis, SeaweedFS) and registry (ml-db) do |
-| Arrows follow the data, the data on the arrow | Redis to the Scoring API (S2), because features flow to the API; a call without data (B2 starts the Spark jobs, M7 a training run) points from caller to callee |
-| Numbered, one numbering per flow | five flows, each with its own colour, letter and 1..n: S for the end user's payment, T for the ML engineer, R, B and M for the system's own flows |
-| Few dashed lines, only off the main path | no dashed arrows; the dashed boxes are support services many units use (Hive Metastore, lakeFS, ml-db, DataHub), whose arrows would cross every flow |
+| Every box is a deployable unit | one compose service or Kubernetes workload; the tag top left says where. Feast is a library inside other units, so only its stores and registry have boxes |
+| Arrows follow the data, the data on the arrow | Redis to the Scoring API (S2), because features flow to the API; a call without data (B2, M7) points from caller to callee |
+| Numbered, one numbering per flow | five flows, each with its own colour, letter and 1..n |
+| Few dashed lines, only off the main path | no dashed arrows; the dashed boxes are support services many units use (Hive Metastore, lakeFS, ml-db, DataHub) |
 
-The training pipeline's box lists its seven tasks bottom to top: input (labels and features, T3) enters at the bottom,
-the model (T5) leaves at the top. The five flow colours are at least 17 apart (distance in OKLab, a perceptual colour
-space, x 100) for normal vision, and the
-badge letter carries the flow for colour-blind readers. Two crossings remain (M7 over T2, M2 over B8), drawn with a gap.
+The five flow colours are at least 17 apart (distance in OKLab, a perceptual colour space, x 100), and the badge
+letter carries the flow for colour-blind readers. Two crossings remain (M7 over T2, M2 over B8).
 
 ### Numbered arrows
 
@@ -255,25 +263,26 @@ badge letter carries the flow for colour-blind readers. Two crossings remain (M7
 
 ## System diagram, Layer 3
 
-The diagram is built around the gateway bar across the cluster: callers above (the chat page and the three agents),
-callees below (the llm-d router and the three MCP servers), and what those read under the cluster (the two llama.cpp
-servers on the host, the stores in compose). Observability and support services are on the right, CI/CD on top. Its
-flows: A, the support staff's question (the only flow a person at a screen starts); K, the RAG data pipeline Airflow
-runs after each image release; C, the developer's push through Jenkins; O, monitoring and agent autoscaling with KEDA
-(Kubernetes event-driven autoscaling).
+The diagram is built around the gateway bar. Callers sit above it (the chat page and the three agents), callees
+below it (the llm-d router and the three MCP servers), and the llama.cpp servers and stores under the cluster.
 
 ![System diagram, Layer 3: the flows A, K, C and O](images/platform-system-layer-3.png)
 
+| Letter | Flow | Who / when | Path |
+|---|---|---|---|
+| A | Agent conversation | support staff, every question | NGINX -> support chat -> gateway -> coordinator -> gateway -> agents -> gateway -> MCP servers; LLM calls -> gateway -> llm-d -> llama.cpp |
+| K | Knowledge ingest | RAG data pipeline `rag_ingest`, per release | bank documents (S3) -> chunks -> embeddings -> pgvector + Parquet -> DataHub checks |
+| C | CI/CD | developer push | GitHub -> Jenkins -> signed image in GHCR (GitHub Container Registry) -> deploy -> gates -> live release; a failed gate rolls back |
+| O | Observability and scaling | continuous | gateway + MCP metrics -> Prometheus -> Grafana and KEDA (agent replicas 2-4); agent spans -> Jaeger |
+
 | Rule | In the picture |
 |---|---|
-| Every box is a deployable unit | a pod set in the kind cluster (tag = namespace), a compose service (tag = profile), a host process, or an internet service. Dotted frames group the three agents (A6-A9, C5, O5 and O6 apply to each) and the three MCP servers (A10, C4 and O2 apply to each). Every arrow between support-chat, an agent, a tool and the model starts or ends at the gateway bar, the first hop of every call |
-| Arrows follow the data, the data on the arrow | Redis to the card-data MCP server (A11) carries the card's features; an A2A (agent-to-agent), MCP or LLM request points the way of the request, and its reply returns on the same call without a second arrow |
-| Numbered, one numbering per flow | A, K, C and O, each with its own colour and 1..n; K, C and O take the colours of B, T and M, so the validated pairs carry over, and A has its own (wine), at least 16 apart (OKLab x 100) from every other flow |
+| Every box is a deployable unit | a pod set in the kind cluster (tag = namespace), a compose service (tag = profile), a host process, or an internet service. Dotted frames group the three agents and the three MCP servers. Every call starts or ends at the gateway bar |
+| Arrows follow the data, the data on the arrow | Redis to the card-data MCP server (A11) carries the card's features; a request's reply returns on the same call without a second arrow |
+| Numbered, one numbering per flow | A, K, C and O; K, C and O reuse the colours of B, T and M, and A's wine is at least 16 apart (OKLab x 100) from every other flow |
 | Few dashed lines | no dashed arrows; the dashed boxes are support units without a flow: Vault + External Secrets (every Secret of the platform), Agent Substrate (sandboxed agents from warm snapshots), agentregistry (the catalog), kagent (runs the agents; admin chat UI), Let's Encrypt and the Groq B side of the LLM A/B test, now at weight 0 |
 
-No two arrows cross and no line runs through a badge or label: the layout check in
-[`docs/diagrams/platform.py`](diagrams/platform.py) warns before drawing, hence the CI lanes under the CI/CD band (C3,
-C5, C6, C8) and under the MCP servers (C4).
+No two arrows cross: the layout check in [`docs/diagrams/platform.py`](diagrams/platform.py) warns before drawing.
 
 ### Numbered arrows, Layer 3
 
@@ -318,88 +327,77 @@ C5, C6, C8) and under the MCP servers (C4).
 
 ## Deployment
 
-The host row on top holds the CLIs, the llama.cpp servers and terraform, next to Azure and the SaaS. In the Docker
-Desktop VM, compose is left and the kind node right. A box is one compose profile or namespace, with its version, what
-runs and on which port. Its colour says what it does: stores data, runs pipelines, serves an API, lets traffic in, or
-runs the platform (CI, scaling, security, monitoring). The numbered list at the bottom of the picture explains each
-network path.
+The host row holds the CLIs, the llama.cpp servers and terraform. In the Docker Desktop VM, compose is on the left and
+the kind node on the right; each box is one compose profile or namespace with its version and ports.
 
 ![Deployment: the host, the Docker Desktop VM (8 GB RAM), Azure and the SaaS](images/platform-deployment.png)
 
+| Where | What runs there | Docs |
+|---|---|---|
+| The Windows PC (16 GB RAM, GTX 1070) | All of Layers 1-3: compose profiles for each phase, the kind cluster for Kubeflow Pipelines, KServe and Layer 3, and the two llama.cpp model servers next to the GPU | [getting_started.md](getting_started.md) |
+| Azure (`rg-cardfraud-dev`, Poland Central) | Only during an IaC run: Terraform creates a VM, AKS (Azure Kubernetes Service) and a container registry, Ansible deploys the model server, and `terraform destroy` removes it all | [iac.md](operations/iac.md) |
+| SaaS | GitHub, Langfuse Cloud EU (agent prompts, eval experiments), Groq (side B of the LLM A/B test), Let's Encrypt with DuckDNS (the HTTPS certificate) | [cicd.md](operations/cicd.md), [ab_testing.md](llm-platform/ab_testing.md), [edge_security.md](operations/edge_security.md) |
+
 | Decision | Why |
 |---|---|
-| One Docker Desktop VM, eight compose profiles | each phase starts only what it needs; the 8 GB VM cannot hold every profile at once (run `stream` alone, keep `trino` and `dbt` off while `orch` + `gov` run). Layer 3 runs with `core` + `ml` + `cicd` and the kind cluster; `orch` comes up for a RAG run |
-| Kubernetes for Kubeflow Pipelines, KServe and all of Layer 3 | Kubeflow Pipelines and KServe need it; Knative Eventing (the broker between KServe's logger and the Drift API) and the Layer 3 tools (agentgateway, llm-d, kagent, KEDA, Substrate, agentregistry, Vault + External Secrets, NGINX Ingress) are Kubernetes operators. APIs, push jobs, MLflow, Redis, pgvector, Airflow and Jenkins stay in compose |
-| Model servers on the host | the GTX 1070 (Pascal) cannot run vLLM, and the GPU is not visible inside the VM; llama.cpp serves chat on :8085 (GPU) and embeddings on :8086, and the llm-d InferencePool selects thin bridge pods that forward to the host (on a GPU node, real model server pods) |
-| kind node joined to `fraud_default` | pods reach the compose services by name (`lakehouse-s3:8333`, `kafka:19092`, `ml-db`, `redis`, `mlflow:5000`, `vector-db`, `scoring-api:8000`, `drift-api:8000`), and compose reaches the cluster through NodePorts (31080 KServe, 31888 Kubeflow Pipelines API). agentgateway's NodePort is assigned by Kubernetes; the eval gate reads it at run time (31508 on the pictures) |
-| NGINX Ingress on the node's ports 80/443 | the only way in from a browser: `support`, `agents`, `registry`, `grafana`, `logs`, `traces` and `api` under `*.cvinhnguyen.duckdns.org`, all pointing at 127.0.0.1, with a Let's Encrypt wildcard certificate kept in Vault and basic auth on every UI except Grafana (own login) |
-| GitHub Container Registry (`ghcr.io/cvinhnguyen`) | Jenkins pushes every image there, tagged with its version, with its cosign signature; the kind node and compose pull over HTTPS (path 9). The fraud-predictor image holds the model |
+| One Docker Desktop VM, eight compose profiles | each phase starts only what it needs, because the 8 GB VM cannot hold every profile at once |
+| Kubernetes for Kubeflow Pipelines, KServe and all of Layer 3 | Kubeflow Pipelines and KServe need it, and the Layer 3 tools (agentgateway, llm-d, kagent, KEDA) are Kubernetes operators |
+| Model servers on the host | the GTX 1070 (Pascal) cannot run vLLM, and the VM cannot see the GPU. llama.cpp serves chat on :8085 and embeddings on :8086; llm-d routes to thin bridge pods that forward to the host |
+| kind node joined to `fraud_default` | pods reach the compose services by name (such as `kafka:19092`), and compose reaches the cluster through NodePorts (31080 KServe, 31888 Kubeflow Pipelines API) |
+| NGINX Ingress on the node's ports 80/443 | the only way in from a browser: the UI hosts under `*.cvinhnguyen.duckdns.org`, with a wildcard certificate kept in Vault and basic auth on every UI except Grafana |
+| GitHub Container Registry (`ghcr.io/cvinhnguyen`) | Jenkins pushes every image there with its version tag and cosign signature; the kind node and compose pull from it |
 | Alias `lakehouse-s3` for SeaweedFS | Kubeflow Pipelines installs its own `seaweedfs` Service, which shadows the short name inside the cluster |
-| Ports published on 127.0.0.1 only | nothing is reachable from the network; local secrets stay in `infra/.env` (gitignored), the cluster's come from Vault through External Secrets |
-| Azure only for the IaC run | Terraform builds the VNet, VM, AKS (Azure Kubernetes Service) cluster and container registry; Ansible deploys the model server to the VM and AKS runs the same image; `terraform destroy` follows. The subscription keeps the rest on the PC: 6 vCPU and 3 public IPs per region, a GPU quota of 0, $100 of credit ([iac.md](operations/iac.md#why-not-all-of-it-on-azure)) |
+| Ports published on 127.0.0.1 only | nothing is reachable from the network; secrets stay in `infra/.env` (gitignored) or Vault |
+| Azure only for the IaC run | the subscription's limits (6 vCPU, a GPU quota of 0, $100 of credit) keep the rest on the PC ([iac.md](operations/iac.md#why-not-all-of-it-on-azure)) |
 
 ## CI/CD
 
-Jenkins runs 11 pipelines, one per deployable unit ([cicd.md](operations/cicd.md)): each tests a change, versions it,
-deploys it, checks the running unit and brings back the version before when the check fails. One pipeline per unit
-lets each unit release and roll back on its own, keeps each credential in the pipeline that needs it, and gives each
-unit its own build history. The picture shows what starts a release and the credentials Jenkins runs with. Under
-Jenkins is GHCR: Jenkins pushes each image there, and compose and the kind node pull it. Under that, each pipeline is
-drawn as its steps, grouped by where it deploys: six to Docker Compose on the left, five to the kind cluster on the
-right, each place first with what the pipelines change there.
+Jenkins runs 11 pipelines, one per deployable unit, so each unit releases and rolls back on its own
+([cicd.md](operations/cicd.md)). The picture groups the pipelines by where they deploy: six to Docker Compose and five
+to the kind cluster.
 
 ![CI/CD: what starts a release, Jenkins and its credentials, GHCR, then the 11 pipelines by where they deploy, each with its check and rollback](images/platform-cicd.png)
 
-#### The path every release shares
+### The path every release shares
 
-1. Jenkins polls GitHub main every 5 minutes and runs only the pipelines whose files changed; a new production prompt
-   in Langfuse or a moved model alias in MLflow, both checked every 15 minutes, also start a release.
-2. It tests, builds an image tagged with its version, signs the tool server and model images with cosign, and pushes
-   to GitHub Container Registry (ghcr.io).
-3. The deploy uses each unit's tool: Helm or kubectl in kind, a recreated container in compose, or a new release in
-   Airflow, Kubeflow or Flink.
-4. A check follows; the running unit shows its version (image tag, annotation, Airflow Variable or job name).
+Jenkins polls GitHub main every 5 minutes and runs the pipelines whose files changed. A new production prompt in
+Langfuse or a moved model alias in MLflow also starts a release. The pipeline tests the change, builds an image tagged
+with its version, signs tool server and model images with cosign, and pushes the image to GitHub Container Registry
+(ghcr.io). It deploys with the unit's own tool, such as Helm in kind or a recreated container in compose. A check
+follows, the running unit shows its version, and the pipeline rolls back when the check fails.
 
-#### Model release
+### Model release
 
-`fraud-predictor` starts when an MLflow alias moves. It tests that the model loads, scores and is that version,
-builds and signs the image tagged with the model version, and applies the InferenceService (`card-fraud` for
-production, `card-fraud-challenger` for challenger). If the model reports another version, the image before comes
-back. A challenger
-gets traffic, 10% of the cards, only after a person approves the A/B test in Jenkins
+`fraud-predictor` starts when an MLflow alias moves. It tests that the model loads and scores, builds and signs the
+image, and applies the InferenceService (`card-fraud` for production, `card-fraud-challenger` for challenger). A
+challenger gets 10% of the cards only after a person approves the A/B test in Jenkins
 ([serving.md](ml-platform/serving.md#model-release-pipeline)). To promote or roll back a model, move the alias
 `production` in MLflow.
 
-#### Agent release
+### Agent release
 
-`card-support-data-agents`, then `card-support-coordinator`, release the agents. Jenkins reads each agent's Langfuse
-prompt labelled production; Helm writes its text inline into the Agent of the same name and its version as the
-annotation `card-support/prompt` in one write, so `kubectl get agent` shows which prompt runs. A smoke test asks each agent one question. For
-the data agents the eval gate follows (a novel idea): risk-agent answers 20 questions, and below 0.6 accuracy
-`helm rollback` restores the release ([novel_eval_gate.md](llm-platform/novel_eval_gate.md)).
+`card-support-data-agents`, then `card-support-coordinator`, release the agents with each agent's Langfuse prompt
+written inline, so `kubectl get agent` shows which prompt runs. For the data agents, the eval gate follows (a novel
+idea): risk-agent answers 20 questions, and below 0.6 accuracy `helm rollback` restores the release
+([novel_eval_gate.md](llm-platform/novel_eval_gate.md)).
 
-#### The other pipelines
+### The other pipelines
 
-The others follow the same pattern: tests, an image tagged with the commit id (a release folder for the batch code, a
-savepoint restart for Flink), deploy, check, rollback. In the tool server flow, the other novel idea: Kyverno starts a
-tool server pod only if Jenkins signed its image ([novel_supply_chain.md](operations/novel_supply_chain.md)).
+The other pipelines follow the same pattern. The MCP servers' pipeline signs each image, and Kyverno, installed on kind
+for the demo, starts a pod only if the signature is valid. This is the other novel idea
+([novel_supply_chain.md](operations/novel_supply_chain.md)).
 
 ## Run it
 
-| | |
-|---|---|
-| Code | [`docs/diagrams/platform.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/docs/diagrams/platform.py) |
-| Runs on | host process (Python stdlib; headless Chrome or Edge renders the PNGs) |
-| Writes | `docs/images/platform-*.svg` and the PNGs next to them; prints the arrow tables above |
-| Related | [airflow.md](data-platform/airflow.md), [schema_design.md](data-platform/schema_design.md), [agents.md](llm-platform/agents.md), [cicd.md](operations/cicd.md), [iac.md](operations/iac.md) |
-
-One script draws all five pictures and prints the arrow tables, so both come from the same arrow list. The tables on
-this page are a pasted copy: paste them again after a change. Run it from the repo root:
+One script,
+[`docs/diagrams/platform.py`](https://github.com/cvinhnguyen/card-fraud-platform/blob/edbe2a6/docs/diagrams/platform.py),
+draws all five pictures and prints the arrow tables from the same arrow list. It runs on the host with the Python
+standard library, writes `docs/images/platform-*.svg`, and renders the PNGs next to them with headless Chrome or Edge.
+After a change, paste the printed tables into this page again. Run it from the repo root:
 
 ```bash
 python docs/diagrams/platform.py            # every view
 python docs/diagrams/platform.py system-layer-3    # only the named views (overview, system-layers-1-2, system-layer-3, deployment, cicd)
 ```
 
-It renders the PNGs one at a time and warns when an arrow crosses a box, a label overlaps one, or two Layer 3 arrows
-cross.
+It warns when an arrow crosses a box, a label overlaps one, or two Layer 3 arrows cross.
